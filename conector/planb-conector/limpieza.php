@@ -453,7 +453,9 @@ function planb_cambiar_config($cambio)
     if (!is_string($nuevo) || $nuevo === $c) return 'sin cambios';
     // Comprobación mínima: sigue teniendo los datos de la base de datos y el final de WordPress
     if (strpos($nuevo, 'DB_NAME') === false || strpos($nuevo, 'wp-settings.php') === false) return 'cambio descartado (no parece un wp-config válido)';
-    @copy($ruta, planb_dir_cuarentena() . '/wp-config-' . date('Ymd-His') . '.php.bak');
+    // 1.7.47 (auditoría 2.9.0, C8): la copia lleva un nombre imposible de adivinar y va dentro de un .php que no enseña nada por la web
+    $copiaCfg = planb_dir_cuarentena() . '/wp-config-' . date('Ymd-His') . '-' . planb_aleatorio(32) . '.php';
+    if (function_exists('planb_archivo_php_escribir')) planb_archivo_php_escribir($copiaCfg, $c); else @file_put_contents($copiaCfg, "<?php exit; ?>\n" . $c);
     return @file_put_contents($ruta, $nuevo) !== false ? 'ok' : 'no se pudo guardar';
 }
 
@@ -476,9 +478,13 @@ function planb_limpiar(WP_REST_Request $req)
     global $wpdb, $wp_version;
     $p = (array)$req->get_json_params();
     $hecho = array(); $fallos = array();
-    $marca = date('Ymd-His');
+    // 1.7.47 (revisión 2.9.0, alto 12): una sola marca para toda la limpieza (el panel la manda en cada trozo) y lo que se
+    // hace en cada trozo se SUMA a lo que hay que deshacer
+    $marca = isset($p['marca']) ? preg_replace('/[^0-9\-]/', '', (string)$p['marca']) : '';
+    if (!preg_match('/^\d{8}-\d{6}$/', $marca)) $marca = date('Ymd-His');
     $cuarentena = planb_dir_cuarentena() . '/' . $marca;
-    $deshacer = array('archivos' => array(), 'bd' => array());
+    $deshacer = get_option('planb_limpieza_' . $marca);
+    if (!is_array($deshacer) || !isset($deshacer['archivos'], $deshacer['bd'])) $deshacer = array('archivos' => array(), 'bd' => array());
 
     // 1 · Archivos a cuarentena (no se borran): se mueven y se les cambia la extensión para que no se puedan ejecutar
     foreach ((array)(isset($p['archivos']) ? $p['archivos'] : array()) as $rel) {

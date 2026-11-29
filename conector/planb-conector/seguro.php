@@ -204,6 +204,8 @@ function planb_sql_ejecutar($ruta, $ejecutor, $permitida = null)
     $buf = ''; $primera = true;
     while (($l = fgets($h)) !== false) {
         if ($primera) { $primera = false; if ($l === PLANB_PHP_CABECERA || rtrim($l) === rtrim(PLANB_PHP_CABECERA)) continue; }
+        // 1.7.47: la línea final «-- FIN n tablas m filas» (y cualquier comentario entre sentencias) no es una sentencia
+        if ($buf === '' && strpos($l, '-- ') === 0) { if (strpos($l, '-- FIN ') === 0) $r['fin'] = true; continue; }
         $buf .= $l;
         if (substr(rtrim($l), -1) === ';' && planb_sql_completa($buf)) {
             // Puntos hechos antes de la 1.7.4: el «%» quedó guardado como {hash de 64}; se devuelve a «%»

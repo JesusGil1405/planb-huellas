@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.46
+ * Version: 1.7.47
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.46');
+define('PLANB_CONECTOR_VERSION', '1.7.47');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -519,6 +519,24 @@ function planb_comparar_huellas($version, $huellas, $h)
 }
 
 /** Comprueba un zip del conector antes de instalarlo. '' si está en la lista. */
+/** Carpetas de primer nivel de un zip (1.7.47). null si no se puede leer (y entonces no se instala). */
+function planb_zip_carpetas($zipf)
+{
+    if (!class_exists('ZipArchive')) return null;
+    $z = new ZipArchive();
+    if ($z->open($zipf) !== true) return null;
+    $c = array();
+    for ($i = 0; $i < $z->numFiles; $i++) {
+        $n = (string)$z->getNameIndex($i);
+        if ($n === '' || strpos($n, '__MACOSX/') === 0) continue;
+        $p = explode('/', str_replace('\\', '/', $n));
+        if (count($p) < 2) { $z->close(); return array('(archivo suelto: ' . $p[0] . ')', '-'); } // archivos sueltos en la raíz: no vale
+        $c[$p[0]] = true;
+    }
+    $z->close();
+    return array_keys($c);
+}
+
 function planb_zip_conector_ok($zipf)
 {
     if (!class_exists('ZipArchive')) return 'el servidor no tiene ZipArchive';
@@ -626,6 +644,10 @@ function planb_registrar($origen = '')
     $t = (string)time();
     $url = home_url('/');
     $sec = get_option('planb_secreto');
+    // 1.7.47 (auditoría 2.9.0, A-12): en una mudanza la clave nueva solo se propone; la de siempre sigue valiendo hasta que el
+    // panel la acepta (si alguien engaña a la web con otra dirección, la web no se queda desconectada)
+    $prop = (string)get_option('planb_secreto_propuesto');
+    if ($prop !== '') { update_option('planb_secreto_anterior', (string)$sec, false); $sec = $prop; }
     $base = $url . '|' . $sec . '|' . $t;
     $cuerpo = array('url' => $url, 'secreto' => $sec, 't' => $t, 'version' => PLANB_CONECTOR_VERSION, 'rest' => rest_url('planb/v1/'));
     // Con qué se firma (1.7.21): la clave de un solo uso si aún no se ha gastado; si no, la común (conectores antiguos);
@@ -642,6 +664,7 @@ function planb_registrar($origen = '')
     $cod = is_wp_error($r) ? 0 : (int)wp_remote_retrieve_response_code($r);
     $ok = $cod === 200;
     update_option('planb_registro', is_wp_error($r) ? 'error: ' . $r->get_error_message() : 'ok ' . $cod . ' ' . date('Y-m-d H:i'), false);
+    if ($ok && $prop !== '') { update_option('planb_secreto', $prop, false); delete_option('planb_secreto_propuesto'); planb_guardar_clave(); }
     if ($ok) {
         update_option('planb_url_registrada', $url, false); delete_option('planb_migracion_pendiente'); delete_option('planb_secreto_anterior');
         if ($tok !== '') update_option('planb_token_gastado', 1, false);
@@ -667,9 +690,8 @@ add_action('init', function () {
     set_transient('planb_migracion_mirada', 1, HOUR_IN_SECONDS);
     if (!get_option('planb_migracion_pendiente')) {
         update_option('planb_migracion_pendiente', $antes, false);
-        update_option('planb_secreto_anterior', (string)get_option('planb_secreto'), false); // 1.7.21: para firmar el cambio
-        update_option('planb_secreto', planb_aleatorio(48), false);
-        planb_guardar_clave();
+        // 1.7.47: la clave nueva queda PROPUESTA (planb_registrar firma con ella y con la de siempre); se cambia cuando el panel acepta
+        if (!get_option('planb_secreto_propuesto')) update_option('planb_secreto_propuesto', planb_aleatorio(48), false);
     }
     planb_registrar((string)get_option('planb_migracion_pendiente'));
 });
@@ -685,6 +707,13 @@ add_action('admin_init', function () {
 });
 
 /* ───────────── Seguridad: firma HMAC de cada petición ───────────── */
+/** Dirección de esta web tal como entra en la firma (1.7.47): sin http(s), sin www, en minúsculas. */
+function planb_sitio_firma()
+{
+    $u = strtolower(preg_replace('#^https?://(www\.)?#i', '', (string)home_url()));
+    return rtrim($u, '/');
+}
+
 function planb_autorizado(WP_REST_Request $req)
 {
     $sec = (string)get_option('planb_secreto');
@@ -692,8 +721,24 @@ function planb_autorizado(WP_REST_Request $req)
     $firma = (string)$req->get_header('x-planb-firma');
     $nonce = (string)$req->get_header('x-planb-nonce');
     if ($sec === '' || $t === '' || $firma === '' || strlen($nonce) < 16 || abs(time() - (int)$t) > 300) return false;
-    $esperada = hash_hmac('sha256', $t . '|' . $nonce . '|' . $req->get_method() . '|' . $req->get_route() . '|' . $req->get_body(), $sec);
-    if (!hash_equals($esperada, $firma)) return false;
+    // 1.7.47 (auditoría 2.9.0): la firma lleva también la dirección de esta web; una orden firmada para otra (p. ej. la copia
+    // de pruebas, que tiene la misma clave) no vale aquí. La forma antigua (sin dirección) se acepta hasta recibir la nueva.
+    $sitio = planb_sitio_firma();
+    // 1.7.47 (A-12): si hay una clave nueva propuesta (mudanza) y el panel ya firma con ella, es que la ha aceptado: se adopta
+    $prop = (string)get_option('planb_secreto_propuesto');
+    if ($prop !== '' && (hash_equals(hash_hmac('sha256', $t . '|' . $nonce . '|' . $req->get_method() . '|' . $sitio . '|' . $req->get_route() . '|' . $req->get_body(), $prop), $firma)
+        || hash_equals(hash_hmac('sha256', $t . '|' . $nonce . '|' . $req->get_method() . '|' . $req->get_route() . '|' . $req->get_body(), $prop), $firma))) {
+        update_option('planb_secreto', $prop, false); delete_option('planb_secreto_propuesto'); delete_option('planb_secreto_anterior'); planb_guardar_clave();
+        $sec = $prop;
+    }
+    $nueva = hash_hmac('sha256', $t . '|' . $nonce . '|' . $req->get_method() . '|' . $sitio . '|' . $req->get_route() . '|' . $req->get_body(), $sec);
+    if (hash_equals($nueva, $firma)) {
+        if (get_option('planb_firma_sitio') !== '1') update_option('planb_firma_sitio', '1', false);
+    } else {
+        if (get_option('planb_firma_sitio') === '1') return false;
+        $esperada = hash_hmac('sha256', $t . '|' . $nonce . '|' . $req->get_method() . '|' . $req->get_route() . '|' . $req->get_body(), $sec);
+        if (!hash_equals($esperada, $firma)) return false;
+    }
     // 1.7.26 (auditoría P3.14): la firma no cubre la dirección, así que no se admite NADA en ella aparte de la ruta
     // (si alguien añadiese parámetros por el camino, podrían colarse en la orden)
     $q = (array)$req->get_query_params(); unset($q['rest_route']);
@@ -1172,31 +1217,35 @@ function planb_crear_punto(WP_REST_Request $req)
     $sqlf = $dir . '/bd.sql.php';
     $h = planb_sql_abrir_escritura($sqlf);
     if (!$h) return $mal('No se pudo crear la copia de la base de datos');
-    $esc = fwrite($h, "SET NAMES utf8mb4;\nSET foreign_key_checks=0;\n") ? 0 : 1;
-    $tablas = planb_tablas_propias();
+    // 1.7.47 (revisión 2.9.0, alto 4): cada escritura se comprueba entera, cada consulta mira si MySQL dio error, y el volcado
+    // termina con una línea «-- FIN» con las tablas y filas: si falta algo, el punto no vale
+    $esc = planb_escribir($h, "SET NAMES utf8mb4;\nSET foreign_key_checks=0;\n") ? 0 : 1;
+    $tablas = planb_tablas_propias(); $filasTot = 0; $errBd = '';
     foreach ($tablas as $t) {
         $crea = $wpdb->get_row("SHOW CREATE TABLE `$t`", ARRAY_N);
         if (!$crea || stripos((string)$crea[1], 'CREATE TABLE') !== 0) continue; // vistas u otras cosas raras
-        if (fwrite($h, "DROP TABLE IF EXISTS `$t`;\n" . $crea[1] . ";\n") === false) $esc++;
+        if (!planb_escribir($h, "DROP TABLE IF EXISTS `$t`;\n" . $crea[1] . ";\n")) $esc++;
         $off = 0;
         do {
             $filas = $wpdb->get_results("SELECT * FROM `$t` LIMIT $off, 500", ARRAY_A);
+            if ((string)$wpdb->last_error !== '') { $errBd = $t . ': ' . substr((string)$wpdb->last_error, 0, 120); $esc++; break; }
             foreach ((array)$filas as $fila) {
                 $vals = array();
                 foreach ($fila as $v) $vals[] = $v === null ? 'NULL' : "'" . $wpdb->remove_placeholder_escape(esc_sql($v)) . "'"; // sin el escape de «%» de $wpdb (cambia en cada petición y rompería los datos al restaurar)
-                if (fwrite($h, "INSERT INTO `$t` VALUES (" . implode(',', $vals) . ");\n") === false) $esc++;
+                if (!planb_escribir($h, "INSERT INTO `$t` VALUES (" . implode(',', $vals) . ");\n")) { $esc++; break; }
+                $filasTot++;
             }
             $off += 500;
-        } while (count((array)$filas) === 500);
+        } while ($esc === 0 && count((array)$filas) === 500);
         if ($esc > 0) break;
     }
-    fwrite($h, "SET foreign_key_checks=1;\n");
-    if (!fclose($h) || $esc > 0) return $mal('No se pudo escribir entera la copia de la base de datos (¿falta espacio?)');
+    if (!planb_escribir($h, "SET foreign_key_checks=1;\n-- FIN " . count($tablas) . ' tablas ' . $filasTot . " filas\n")) $esc++;
+    if (!fclose($h) || $esc > 0) return $mal($errBd !== '' ? 'La base de datos dio un error al copiarla (' . $errBd . '): no se toca la web' : 'No se pudo escribir entera la copia de la base de datos (¿falta espacio?)');
     clearstatcache();
     $bytesSql = (int)@filesize($sqlf);
     if ($bytesSql < 200 || !$tablas) return $mal('La copia de la base de datos ha salido vacía');
     // Huellas para comprobar al restaurar que nadie ha cambiado el punto; «completo» es lo último que se escribe
-    $info = array('wp' => $GLOBALS['wp_version'], 'php' => PHP_VERSION, 'tablas' => $tablas, 'archivos' => $n, 'bytes_zip' => $bytesZip, 'bytes_sql' => $bytesSql,
+    $info = array('wp' => $GLOBALS['wp_version'], 'php' => PHP_VERSION, 'tablas' => $tablas, 'filas' => $filasTot, 'fin' => 1, 'archivos' => $n, 'bytes_zip' => $bytesZip, 'bytes_sql' => $bytesSql,
         'huellas' => array('bd' => hash_file('sha256', $sqlf), 'zip' => hash_file('sha256', $dir . '/archivos.zip')), 'completo' => 1);
     if (!planb_archivo_php_escribir($dir . '/info.php', json_encode($info))) return $mal('No se pudo guardar la información del punto');
     // Ahora sí: los viejos que se pueden borrar
@@ -1231,6 +1280,7 @@ function planb_restaurar(WP_REST_Request $req)
     $todas = (array)$wpdb->get_col('SHOW TABLES');
     $pre = $wpdb->prefix; $otros = planb_otros_prefijos($todas, $pre);
     $rs = planb_sql_ejecutar($sqlf, function ($q) use ($wpdb) { return $wpdb->query($q) !== false; }, function ($q) use ($pre, $otros) { return planb_sql_sentencia_permitida($q, $pre, $otros); });
+    if (is_array($info) && !empty($info['fin']) && empty($rs['fin'])) $rs['incompleta'] = true; // 1.7.47: el volcado tenía que acabar en «-- FIN»
     // 2) Archivos: se cambia cada plugin y tema por el del punto (los actuales van a una papelera, no se borran) y el resto encima
     $cambio = planb_rs_cambiar($dir, $prep['tmp'], rtrim(ABSPATH, '/'), rtrim(WP_CONTENT_DIR, '/'));
     wp_cache_flush();
@@ -1725,9 +1775,17 @@ function planb_instalar_zip_real(WP_REST_Request $req)
     $tmp = download_url($url, 300);
     if (is_wp_error($tmp)) return new WP_Error('descarga', 'No se pudo descargar: ' . $tmp->get_error_message(), array('status' => 502));
     if (!hash_equals($sha, hash_file('sha256', $tmp))) { @unlink($tmp); return new WP_Error('hash', 'El archivo descargado no coincide', array('status' => 409)); }
+    // 1.7.47 (auditoría 2.9.0, C7): manda el zip, no el nombre pedido. Tiene que traer una sola carpeta y llamarse como
+    // el slug; si trae el conector, se le aplica siempre la comprobación estricta del conector.
+    $carpetas = planb_zip_carpetas($tmp);
+    if ($carpetas === null || count($carpetas) !== 1 || $carpetas[0] !== $slug) {
+        @unlink($tmp);
+        planb_apuntar('seguridad', 'paquete rechazado (carpeta distinta del nombre)', $slug);
+        return new WP_Error('paquete', 'Paquete no instalado: su carpeta no es la de ' . $slug, array('status' => 409));
+    }
     // 1.7.22: además, tiene que estar en la lista pública de huellas (GitHub), que no depende del servidor del panel
     $fueraLista = false;
-    if ($tipo === 'plugin' && $slug === 'planb-conector') {
+    if ($tipo === 'plugin' && ($slug === 'planb-conector' || $carpetas[0] === 'planb-conector')) {
         $mal = planb_zip_conector_ok($tmp);
         if ($mal !== '') {
             @unlink($tmp);
@@ -1897,7 +1955,13 @@ function planb_clonar(WP_REST_Request $req)
         // Solo entra quien abre el enlace con la llave (queda una cookie 7 días), las llamadas a la API del conector (que
         // comprueba su firma) y,
         // durante los primeros 15 minutos, las comprobaciones automáticas. Para todos los demás: 403.
-        $extra .= "if (PHP_SAPI !== 'cli' && !defined('WP_CLI')) { \$pbL = '" . $llave . "'; \$pbOk = time() < " . (time() + 900) . " || (!empty(\$_SERVER['HTTP_X_PLANB_FIRMA']) && strpos(urldecode((string)\$_SERVER['REQUEST_URI']), 'planb/v1/') !== false)"
+        // 1.7.47 (auditoría 2.9.0, C10): sin llave solo pasan las llamadas a la ruta EXACTA del conector de esta copia
+        // (/wp-json/planb/v1/… desde su carpeta, o ?rest_route=/planb/v1/…), no cualquier dirección con «planb/v1/» dentro
+        $pbBase = rtrim((string)parse_url($url, PHP_URL_PATH), '/');
+        $pbBaseQ = var_export($pbBase, true);
+        $extra .= "if (PHP_SAPI !== 'cli' && !defined('WP_CLI')) { \$pbL = '" . $llave . "'; \$pbB = " . $pbBaseQ . "; \$pbP = rawurldecode((string)parse_url((string)\$_SERVER['REQUEST_URI'], PHP_URL_PATH)); \$pbA = array(); parse_str((string)parse_url((string)\$_SERVER['REQUEST_URI'], PHP_URL_QUERY), \$pbA);"
+            . " \$pbApi = !empty(\$_SERVER['HTTP_X_PLANB_FIRMA']) && strpos(\$pbP, '..') === false && (strpos(\$pbP, \$pbB . '/wp-json/planb/v1/') === 0 || (in_array(\$pbP, array(\$pbB . '/', \$pbB . '/index.php'), true) && isset(\$pbA['rest_route']) && strpos((string)\$pbA['rest_route'], '/planb/v1/') === 0));"
+            . " \$pbOk = time() < " . (time() + 900) . " || \$pbApi"
             . " || (isset(\$_COOKIE['planb_clon']) && hash_equals(\$pbL, (string)\$_COOKIE['planb_clon']));"
             . " if (isset(\$_GET['planb_clon']) && hash_equals(\$pbL, (string)\$_GET['planb_clon'])) { \$pbOk = true; setcookie('planb_clon', \$pbL, time() + 7 * 86400, '/', '', !empty(\$_SERVER['HTTPS']), true); }"
             . " if (!\$pbOk) { http_response_code(403); header('X-Robots-Tag: noindex'); exit('Copia de pruebas privada. Abre el enlace que te ha dado tu agencia.'); } }\n";
@@ -2161,27 +2225,44 @@ function planb_dir_copias()
 }
 function planb_volcar_bd($sqlf)
 {
+    // 1.7.47 (alto 4): con comprobaciones; devuelve false si algo no se escribió entero o MySQL dio error
     global $wpdb;
-    $h = fopen($sqlf, 'w');
-    fwrite($h, "SET NAMES utf8mb4;\nSET foreign_key_checks=0;\n");
-    $tablas = planb_tablas_propias();
+    $h = @fopen($sqlf, 'w');
+    if (!$h) return false;
+    $ok = planb_escribir($h, "SET NAMES utf8mb4;\nSET foreign_key_checks=0;\n");
+    $tablas = planb_tablas_propias(); $filasTot = 0;
     foreach ($tablas as $t) {
+        if (!$ok) break;
         $crea = $wpdb->get_row("SHOW CREATE TABLE `$t`", ARRAY_N);
-        fwrite($h, "DROP TABLE IF EXISTS `$t`;\n" . $crea[1] . ";\n");
+        if (!$crea || stripos((string)$crea[1], 'CREATE TABLE') !== 0) continue;
+        $ok = planb_escribir($h, "DROP TABLE IF EXISTS `$t`;\n" . $crea[1] . ";\n");
         $off = 0;
         do {
             $filas = $wpdb->get_results("SELECT * FROM `$t` LIMIT $off, 500", ARRAY_A);
-            foreach ($filas as $fila) {
+            if ((string)$wpdb->last_error !== '') { $ok = false; break; }
+            foreach ((array)$filas as $fila) {
                 $vals = array();
-                foreach ($fila as $v) $vals[] = $v === null ? 'NULL' : "'" . $wpdb->remove_placeholder_escape(esc_sql($v)) . "'"; // sin el escape de «%» de $wpdb (cambia en cada petición y rompería los datos al restaurar)
-                fwrite($h, "INSERT INTO `$t` VALUES (" . implode(',', $vals) . ");\n");
+                foreach ($fila as $v) $vals[] = $v === null ? 'NULL' : "'" . $wpdb->remove_placeholder_escape(esc_sql($v)) . "'";
+                if (!planb_escribir($h, "INSERT INTO `$t` VALUES (" . implode(',', $vals) . ");\n")) { $ok = false; break 2; }
+                $filasTot++;
             }
             $off += 500;
-        } while (count($filas) === 500);
+        } while ($ok && count((array)$filas) === 500);
     }
-    fwrite($h, "SET foreign_key_checks=1;\n");
-    fclose($h);
-    return count($tablas);
+    if ($ok) $ok = planb_escribir($h, "SET foreign_key_checks=1;\n-- FIN " . count($tablas) . ' tablas ' . $filasTot . " filas\n");
+    if (!fclose($h)) $ok = false;
+    return $ok ? count($tablas) : false;
+}
+/** Escribe entero o dice que no (1.7.47: fwrite puede escribir solo una parte, o 0, sin dar false). */
+function planb_escribir($h, $s)
+{
+    $s = (string)$s; $n = strlen($s); $hecho = 0;
+    while ($hecho < $n) {
+        $w = @fwrite($h, substr($s, $hecho));
+        if ($w === false || $w === 0) return false;
+        $hecho += $w;
+    }
+    return true;
 }
 function planb_copia_completa(WP_REST_Request $req)
 {
@@ -2193,6 +2274,7 @@ function planb_copia_completa(WP_REST_Request $req)
     $id = date('Ymd-His') . '-' . planb_aleatorio(32);
     $sql = $base . '/' . $id . '.sql';
     $tablas = planb_volcar_bd($sql);
+    if ($tablas === false) { @unlink($sql); return new WP_Error('bd', 'No se pudo copiar entera la base de datos (¿falta espacio o la base dio un error?)', array('status' => 500)); }
     $zipf = $base . '/' . $id . '.zip';
     $zip = new ZipArchive();
     if ($zip->open($zipf, ZipArchive::CREATE) !== true) return new WP_Error('zip', 'No se pudo crear el zip', array('status' => 500));
@@ -2324,6 +2406,21 @@ function planb_cobros(WP_REST_Request $req)
  * - El pedido lleva la marca _planb_prueba y solo se pueden borrar pedidos con esa marca.
  * accion=crear (pasarela, email) · accion=borrar (pedidos[])
  */
+/** 1.7.47: borra los pedidos de prueba del panel que lleven más de 10 minutos (marca y hora propias). Devuelve cuántos. */
+function planb_pago_prueba_barrer()
+{
+    if (!function_exists('wc_get_orders') || !function_exists('wc_get_order')) return 0;
+    $n = 0;
+    $estados = function_exists('wc_get_order_statuses') ? array_keys(wc_get_order_statuses()) : 'any';
+    try { $ids = wc_get_orders(array('limit' => 50, 'return' => 'ids', 'meta_key' => '_planb_prueba', 'meta_value' => '1', 'status' => $estados)); } catch (Exception $e) { return 0; }
+    foreach ((array)$ids as $id) {
+        $o = wc_get_order($id);
+        if (!$o || $o->get_meta('_planb_prueba') !== '1' || (int)$o->get_meta('_planb_prueba_t') > time() - 600) continue;
+        if (in_array($o->get_status(), array('on-hold', 'processing'), true) && function_exists('wc_increase_stock_levels')) wc_increase_stock_levels($o);
+        $o->delete(true); $n++;
+    }
+    return $n;
+}
 function planb_pago_prueba(WP_REST_Request $req)
 {
     if (!class_exists('WooCommerce') || !function_exists('wc_create_order') || !function_exists('WC')) return array('woocommerce' => false);
@@ -2331,6 +2428,9 @@ function planb_pago_prueba(WP_REST_Request $req)
     $accion = (string)$req->get_param('accion');
     // 1.7.45 (Tanda 4 · 14): ningún correo en ninguna de las dos acciones (ni al cliente ni a la tienda)
     add_filter('pre_wp_mail', '__return_true', 1);
+    // 1.7.47 (revisión 2.9.0, alto 6): barrido propio: cualquier pedido de prueba del panel de hace más de 10 minutos se borra
+    // aunque el panel no llegue a pedirlo (se cortó, tardó, falló el borrado…)
+    $barridos = planb_pago_prueba_barrer();
     if ($accion === 'borrar') {
         $hechos = array();
         foreach ((array)$req->get_param('pedidos') as $id) {
@@ -2340,9 +2440,11 @@ function planb_pago_prueba(WP_REST_Request $req)
             // Si la pasarela hubiera llegado a apartar existencias, se devuelven
             if (in_array($o->get_status(), array('on-hold', 'processing'), true) && function_exists('wc_increase_stock_levels')) wc_increase_stock_levels($o);
             $o->delete(true);
-            $hechos[] = (int)$id;
+            if (!wc_get_order((int)$id)) $hechos[] = (int)$id; // 1.7.47: solo se dice «borrado» si ya no está
         }
-        return array('borrados' => $hechos);
+        $quedan = array();
+        foreach ((array)$req->get_param('pedidos') as $id) if (!in_array((int)$id, $hechos, true) && wc_get_order((int)$id)) $quedan[] = (int)$id;
+        return array('borrados' => $hechos, 'quedan' => $quedan, 'barridos' => $barridos);
     }
     // 1.7.45: por defecto solo en la COPIA de prueba. En la tienda real solo si el panel lo pide expresamente (permiso
     // por tienda, con el código del móvil), sin plugin de facturas (no dejar huecos en la serie) y como mucho 1 vez al día.
@@ -2350,6 +2452,8 @@ function planb_pago_prueba(WP_REST_Request $req)
     if (!$esCopia) {
         if ((string)$req->get_param('real') !== '1') return array('probado' => false, 'motivo' => 'en la tienda real solo con permiso expreso de esta tienda');
         $activos = (array)get_option('active_plugins', array());
+        // 1.7.47: también los plugins activados para toda la red (multisitio)
+        if (is_multisite()) $activos = array_merge($activos, array_keys((array)get_site_option('active_sitewide_plugins', array())));
         foreach ($activos as $pl) if (preg_match('/invoice|factura|wpo-wcpdf|pdf-invoices|sequential-order|holded|quipu|facturascripts|billin/i', (string)$pl)) return array('probado' => false, 'motivo' => 'la tienda tiene un plugin de facturas: en la tienda real no se prueba (podría dejar un hueco en la numeración)');
         $dia = (array)get_option('planb_pago_prueba_dia', array());
         if (isset($dia['d']) && $dia['d'] === gmdate('Y-m-d') && (int)$dia['n'] >= 1) return array('probado' => false, 'motivo' => 'ya se probó hoy en la tienda real (máximo 1 al día, para no activar el antifraude del banco)');
@@ -2410,14 +2514,16 @@ function planb_tienda(WP_REST_Request $req)
     $estados = array('wc-completed', 'wc-processing', 'wc-on-hold');
     $periodo = function ($desde, $hasta) use ($estados) {
         $ids = wc_get_orders(array('status' => $estados, 'date_created' => $desde . '...' . $hasta, 'limit' => 2000, 'return' => 'ids', 'type' => 'shop_order'));
-        $total = 0.0; $prod = array();
+        $total = 0.0; $prod = array(); $n = 0;
         foreach ($ids as $id) {
             $o = wc_get_order($id); if (!$o) continue;
+            if ($o->get_meta('_planb_prueba') === '1') continue; // 1.7.47: los pedidos de prueba del panel nunca cuentan en las ventas
+            $n++;
             $total += (float)$o->get_total();
             foreach ($o->get_items() as $it) { $n = $it->get_name(); $prod[$n] = (isset($prod[$n]) ? $prod[$n] : 0) + (int)$it->get_quantity(); }
         }
         arsort($prod);
-        return array('pedidos' => count($ids), 'ventas' => round($total, 2), 'top' => array_slice($prod, 0, 5, true));
+        return array('pedidos' => $n, 'ventas' => round($total, 2), 'top' => array_slice($prod, 0, 5, true));
     };
     $hoy = current_time('timestamp');
     $ahora = $periodo(date('Y-m-d', $hoy - 29 * 86400), date('Y-m-d', $hoy));
@@ -2436,7 +2542,7 @@ function planb_clave_nueva(WP_REST_Request $req)
     $n = (string)$req->get_param('secreto');
     if (!preg_match('/^[a-f0-9]{48}$/', $n)) return new WP_Error('clave_mala', 'Clave nueva no valida', array('status' => 400));
     update_option('planb_secreto', $n, false);
-    delete_option('planb_secreto_anterior');
+    delete_option('planb_secreto_anterior'); delete_option('planb_secreto_propuesto');
     planb_guardar_clave();
     return array('ok' => 1, 'huella' => substr(hash('sha256', $n), 0, 16));
 }

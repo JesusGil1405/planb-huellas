@@ -150,6 +150,7 @@ $todas = array(); if ($rt = $db->query('SHOW TABLES')) { while ($f = $rt->fetch_
 if (function_exists('planb_sql_ejecutar')) {
     $otros = planb_otros_prefijos($todas, $pre);
     $rs = planb_sql_ejecutar($sqlf, function ($q) use ($db) { return (bool)$db->query($q); }, function ($q) use ($pre, $otros) { return planb_sql_sentencia_permitida($q, $pre, $otros); });
+    if (is_array($info) && !empty($info['fin']) && empty($rs['fin'])) $rs['incompleta'] = true; // 1.7.47: el volcado tenía que acabar en «-- FIN»
 } else {
     $rs = array('errores' => 0, 'hechas' => 0, 'bloqueadas' => 0, 'incompleta' => false);
     $h = fopen($sqlf, 'r'); $buf = '';

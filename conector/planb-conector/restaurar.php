@@ -117,9 +117,36 @@ function planb_rs_cambiar($dirPunto, $tmp, $raiz, $contenido)
 }
 
 /**
+ * 1.7.48 (revisión 2.9.0, punto 37): después de restaurar, cada archivo del punto tiene que estar en la web con el mismo tamaño.
+ * Solo lee la lista del zip (sin descomprimir nada). No cuenta lo que a propósito no se pone: los .php dentro de uploads,
+ * el propio conector (se queda el actual) y los index.php vacíos de plugins y temas. Devuelve array('faltan', 'comprobados', 'bytes').
+ */
+function planb_rs_verificar($dirPunto, $raiz, $contenido)
+{
+    $out = array('faltan' => array(), 'comprobados' => 0, 'bytes' => 0);
+    $zip = new ZipArchive();
+    if ($zip->open($dirPunto . '/archivos.zip') !== true) { $out['faltan'][] = '(no se pudo abrir el zip para comprobar)'; return $out; }
+    $relCont = ltrim(substr($contenido, strlen($raiz)), '/');
+    clearstatcache();
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $st = $zip->statIndex($i);
+        if (!$st) continue;
+        $nom = (string)$st['name'];
+        if ($nom === '' || substr($nom, -1) === '/') continue;
+        if (function_exists('planb_zip_entrada_permitida') && !planb_zip_entrada_permitida($nom)) continue;
+        if (strpos($nom, $relCont . '/plugins/planb-conector/') === 0 || $nom === $relCont . '/plugins/index.php' || $nom === $relCont . '/themes/index.php') continue;
+        $f = $raiz . '/' . $nom;
+        if (!is_file($f) || (int)@filesize($f) !== (int)$st['size']) { $out['faltan'][] = $nom; continue; }
+        $out['comprobados']++; $out['bytes'] += (int)$st['size'];
+    }
+    $zip->close();
+    return $out;
+}
+
+/**
  * Candado de la web en el propio servidor: un solo trabajo pesado a la vez (actualizar, restaurar, limpiar, optimizar…).
  * Archivo creado en modo exclusivo («x»): dos peticiones a la vez no pueden cogerlo las dos. Si un trabajo murió sin
- * soltarlo, caduca a los 30 minutos (los trabajos tienen como mucho 15 minutos).
+ * soltarlo, caduca a los 75 minutos (1.7.48; los trabajos tienen como mucho 60 minutos).
  */
 function planb_rs_ocupar($dirPuntos, $que)
 {
@@ -129,7 +156,9 @@ function planb_rs_ocupar($dirPuntos, $que)
         $h = @fopen($f, 'x');
         if ($h) { fwrite($h, json_encode(array('que' => $que, 'desde' => time()))); fclose($h); $GLOBALS['planb_rs_ocupado'] = $f; register_shutdown_function('planb_rs_liberar'); return true; }
         clearstatcache();
-        if (is_file($f) && filemtime($f) < time() - 1800) { @unlink($f); continue; }
+        // 1.7.48 (revisión 2.9.0, medio 35): caduca a los 75 minutos, más que el trabajo más largo (60): antes, a los 30,
+        // otro trabajo podía entrar a mitad. Al acabar (bien o con error) se suelta siempre.
+        if (is_file($f) && filemtime($f) < time() - 4500) { @unlink($f); continue; }
         return false;
     }
     return false;

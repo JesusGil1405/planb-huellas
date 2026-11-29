@@ -168,6 +168,8 @@ $db->close();
 
 /* 2) Archivos: cada plugin y tema se cambia por el del punto (los actuales van a una papelera) y el resto encima */
 $cambio = planb_rs_cambiar($dir, $prep['tmp'], $raiz, $contenido);
+// 1.7.48 (punto 37): cada archivo del punto tiene que estar en la web con su tamaño; si no, no es «ok»
+if (!empty($cambio['ok']) && function_exists('planb_rs_verificar')) { $ver = planb_rs_verificar($dir, $raiz, $contenido); if ($ver['faltan']) { $cambio['ok'] = false; $cambio['problemas'][] = 'faltan ' . count($ver['faltan']) . ' archivos después de restaurar: ' . implode(', ', array_slice($ver['faltan'], 0, 10)); } }
 if (function_exists('opcache_reset')) @opcache_reset();
 rescate_salir(200, array('restaurado' => !empty($cambio['ok']), 'errores_sql' => $errores, 'sentencias' => $hechas, 'bloqueadas' => $rs['bloqueadas'], 'incompleta' => $rs['incompleta'],
     'quitados' => isset($prep['quitados']) ? $prep['quitados'] : array(), 'sin_huella' => $sinHuella, 'problemas' => $cambio['problemas'], 'seguro' => 2));

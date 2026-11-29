@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.47
+ * Version: 1.7.48
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.47');
+define('PLANB_CONECTOR_VERSION', '1.7.48');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -823,6 +823,7 @@ add_action('rest_api_init', function () {
         'trampa-registro' => array('POST', 'planb_trampa_registro_ruta'), // 1.7.42
         'clave-nueva' => array('POST', 'planb_clave_nueva'), // 1.7.43
         'pago-prueba' => array('POST', 'planb_pago_prueba'), // 1.7.44
+        'resumen-retirar' => array('GET', 'planb_resumen_retirar'), // 1.7.48
     );
     // 1.7.37: los trabajos que cambian la web van de uno en uno (si hay otro en marcha, responde 409 «ocupada» y el panel espera)
     $pesadas = array('punto', 'actualizar', 'restaurar', 'instalar-zip', 'actualizar-bd', 'quitar-plugin', 'quitar-tema', 'desactivar-plugin', 'limpiar', 'deshacer-limpieza', 'optimizar-bd', 'elementor-arreglar', 'oew-arranque', 'borrar-punto', 'mantenimiento');
@@ -1195,15 +1196,31 @@ function planb_crear_punto(WP_REST_Request $req)
     $zip = new ZipArchive();
     if ($zip->open($dir . '/archivos.zip', ZipArchive::CREATE) !== true) return $mal('No se pudo crear el zip');
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($raiz, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
-    $n = 0;
+    // 1.7.48 (revisión 2.9.0, punto 37): TODOS los archivos, sea cual sea su tamaño (antes se saltaban los de 100 MB o más).
+    // ZipArchive lee cada archivo del disco por partes al cerrar el zip (no lo carga entero en memoria); los grandes van sin
+    // comprimir para que no se pase el tiempo. Un archivo que no se puede leer deja el punto «incompleto» (no se usa).
+    $n = 0; $bytesArch = 0; $faltan = array(); $puestos = array();
     foreach ($it as $f) {
         $rel = ltrim(str_replace('\\', '/', substr($f->getPathname(), strlen($raiz))), '/');
         if ($rel === '' || planb_excluido($rel . ($f->isDir() ? '/' : ''))) continue;
-        if ($f->isDir()) $zip->addEmptyDir($rel);
-        elseif ($f->isReadable() && $f->getSize() < 104857600) { if ($zip->addFile($f->getPathname(), $rel)) $n++; }
+        if ($f->isDir()) { $zip->addEmptyDir($rel); continue; }
+        if ($f->isLink() && !@is_file($f->getPathname())) continue; // enlace roto: no hay nada que copiar
+        if (!$f->isReadable() || !$zip->addFile($f->getPathname(), $rel)) { $faltan[] = $rel; continue; }
+        $tam = (int)$f->getSize();
+        if ($tam > 20971520 && method_exists($zip, 'setCompressionName')) @$zip->setCompressionName($rel, ZipArchive::CM_STORE);
+        $n++; $bytesArch += $tam; $puestos[$rel] = $tam;
     }
+    if ($faltan) { $zip->close(); return $mal('Copia incompleta: no se han podido leer ' . count($faltan) . ' archivos (' . implode(', ', array_slice($faltan, 0, 10)) . (count($faltan) > 10 ? '…' : '') . '). No se toca la web'); }
     if (!$zip->close()) return $mal('No se pudo terminar el zip (¿falta espacio en el servidor?)');
     clearstatcache();
+    // Comprobación: en el zip están todos los archivos, con su tamaño
+    $zv = new ZipArchive(); $enZip = 0; $bytesEnZip = 0;
+    if ($zv->open($dir . '/archivos.zip') === true) {
+        for ($i = 0; $i < $zv->numFiles; $i++) { $st = $zv->statIndex($i); if (!$st || substr($st['name'], -1) === '/') continue; if (isset($puestos[$st['name']]) && (int)$st['size'] === $puestos[$st['name']]) { $enZip++; $bytesEnZip += (int)$st['size']; unset($puestos[$st['name']]); } }
+        $zv->close();
+    }
+    if ($enZip !== $n || $bytesEnZip !== $bytesArch) return $mal('Copia incompleta: ' . count($puestos) . ' archivos no han entrado bien en el zip (' . implode(', ', array_slice(array_keys($puestos), 0, 10)) . '). No se toca la web');
+    unset($puestos);
     $bytesZip = (int)@filesize($dir . '/archivos.zip');
     if ($bytesZip < 1024) return $mal('El zip ha salido vacío');
     $zc = new ZipArchive();
@@ -1245,7 +1262,7 @@ function planb_crear_punto(WP_REST_Request $req)
     $bytesSql = (int)@filesize($sqlf);
     if ($bytesSql < 200 || !$tablas) return $mal('La copia de la base de datos ha salido vacía');
     // Huellas para comprobar al restaurar que nadie ha cambiado el punto; «completo» es lo último que se escribe
-    $info = array('wp' => $GLOBALS['wp_version'], 'php' => PHP_VERSION, 'tablas' => $tablas, 'filas' => $filasTot, 'fin' => 1, 'archivos' => $n, 'bytes_zip' => $bytesZip, 'bytes_sql' => $bytesSql,
+    $info = array('wp' => $GLOBALS['wp_version'], 'php' => PHP_VERSION, 'tablas' => $tablas, 'filas' => $filasTot, 'fin' => 1, 'archivos' => $n, 'bytes_archivos' => $bytesArch, 'bytes_zip' => $bytesZip, 'bytes_sql' => $bytesSql,
         'huellas' => array('bd' => hash_file('sha256', $sqlf), 'zip' => hash_file('sha256', $dir . '/archivos.zip')), 'completo' => 1);
     if (!planb_archivo_php_escribir($dir . '/info.php', json_encode($info))) return $mal('No se pudo guardar la información del punto');
     // Ahora sí: los viejos que se pueden borrar
@@ -1283,10 +1300,42 @@ function planb_restaurar(WP_REST_Request $req)
     if (is_array($info) && !empty($info['fin']) && empty($rs['fin'])) $rs['incompleta'] = true; // 1.7.47: el volcado tenía que acabar en «-- FIN»
     // 2) Archivos: se cambia cada plugin y tema por el del punto (los actuales van a una papelera, no se borran) y el resto encima
     $cambio = planb_rs_cambiar($dir, $prep['tmp'], rtrim(ABSPATH, '/'), rtrim(WP_CONTENT_DIR, '/'));
+    // 1.7.48 (punto 37): al terminar, cada archivo del punto tiene que estar en la web con su tamaño; si no, no es «ok»
+    if (!empty($cambio['ok'])) { $ver = planb_rs_verificar($dir, rtrim(ABSPATH, '/'), rtrim(WP_CONTENT_DIR, '/')); if ($ver['faltan']) { $cambio['ok'] = false; $cambio['problemas'][] = 'faltan ' . count($ver['faltan']) . ' archivos después de restaurar: ' . implode(', ', array_slice($ver['faltan'], 0, 10)); } $cambio['comprobados'] = $ver['comprobados']; $cambio['bytes'] = $ver['bytes']; }
     wp_cache_flush();
     if (function_exists('opcache_reset')) @opcache_reset();
     return array('restaurado' => !empty($cambio['ok']), 'errores_sql' => $rs['errores'], 'sentencias' => $rs['hechas'], 'bloqueadas' => $rs['bloqueadas'], 'incompleta' => $rs['incompleta'],
-        'quitados' => isset($prep['quitados']) ? $prep['quitados'] : array(), 'sin_huella' => $sinHuella, 'problemas' => $cambio['problemas'], 'seguro' => 2);
+        'quitados' => isset($prep['quitados']) ? $prep['quitados'] : array(), 'sin_huella' => $sinHuella, 'problemas' => $cambio['problemas'], 'seguro' => 2,
+        'archivos_comprobados' => isset($cambio['comprobados']) ? $cambio['comprobados'] : null, 'bytes_comprobados' => isset($cambio['bytes']) ? $cambio['bytes'] : null);
+}
+/**
+ * 1.7.48 (retirar web, punto 2): lo que se borraría al retirar esta web, con cifras reales. Solo mira, no cambia nada.
+ * Archivos de la web (sin las carpetas de otras webs que haya dentro) y tablas de su prefijo; las de otra web, aparte.
+ */
+function planb_resumen_retirar(WP_REST_Request $req)
+{
+    @set_time_limit(300);
+    global $wpdb;
+    $raiz = rtrim(ABSPATH, '/');
+    $otrasWebs = array();
+    foreach ((array)glob($raiz . '/*', GLOB_ONLYDIR) as $d) {
+        $b = basename($d);
+        if (in_array($b, array('wp-admin', 'wp-includes', 'wp-content'), true)) continue;
+        if (is_file($d . '/wp-config.php') || is_file($d . '/wp-load.php') || is_file($d . '/config/settings.inc.php') || is_file($d . '/app/config/parameters.php')) $otrasWebs[] = $b;
+    }
+    $n = 0; $bytes = 0;
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($raiz, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        $rel = ltrim(str_replace('\\', '/', substr($f->getPathname(), strlen($raiz))), '/');
+        $sal = false; foreach ($otrasWebs as $o) if (strpos($rel, $o . '/') === 0) { $sal = true; break; }
+        if ($sal || !$f->isFile()) continue;
+        $n++; $bytes += (int)$f->getSize();
+    }
+    $todas = (array)$wpdb->get_col('SHOW TABLES');
+    $propias = planb_tablas_propias_de($todas, $wpdb->prefix);
+    $otras = array_values(array_diff($todas, $propias));
+    return array('archivos' => $n, 'bytes' => $bytes, 'prefijo' => $wpdb->prefix, 'bd' => DB_NAME, 'tablas' => count($propias),
+        'tablas_otras' => array_slice($otras, 0, 200), 'tablas_otras_total' => count($otras), 'otras_webs' => $otrasWebs);
 }
 function planb_sentencia_completa($s)
 {
@@ -2281,6 +2330,7 @@ function planb_copia_completa(WP_REST_Request $req)
     $zip->addFile($sql, 'base-de-datos.sql');
     $raiz = rtrim(ABSPATH, '/');
     $fuera = array('.git/', '.svn/', 'node_modules/', 'wp-content/cache/', 'wp-content/planb-puntos/', 'wp-content/planb-copias/', 'wp-content/upgrade/', 'wp-content/backups', 'wp-content/updraft', 'wp-content/ai1wm-backups', 'wp-content/backup-db', 'wp-content/wflogs', 'wp-content/et-cache', 'wp-snapshots/', 'planb-clon');
+    $faltan = array();
     $sinComprimir = '#\.(jpe?g|png|gif|webp|avif|mp4|mov|webm|mp3|zip|gz|pdf|woff2?)$#i';
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($raiz, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
     $n = 0;
@@ -2292,8 +2342,10 @@ function planb_copia_completa(WP_REST_Request $req)
         foreach ($fuera as $x) if (strpos($relD, $x) === 0) { $saltar = true; break; }
         if ($saltar) continue;
         if ($f->isDir()) { $zip->addEmptyDir('web/' . $rel); continue; }
-        if (!$f->isReadable()) continue;
-        $zip->addFile($f->getPathname(), 'web/' . $rel);
+        if ($f->isLink() && !@is_file($f->getPathname())) continue; // enlace roto
+        // 1.7.48 (punto 37): un archivo que no se puede leer no se salta en silencio: la copia sale «incompleta» con su nombre
+        if (!$f->isReadable() || !$zip->addFile($f->getPathname(), 'web/' . $rel)) { $faltan[] = $rel; continue; }
+        if (method_exists($zip, 'setCompressionName') && (int)$f->getSize() > 20971520) $zip->setCompressionName('web/' . $rel, ZipArchive::CM_STORE);
         // Imágenes, vídeos y archivos ya comprimidos se guardan tal cual: mucho más rápido y casi igual de pequeño
         if (method_exists($zip, 'setCompressionName') && preg_match($sinComprimir, $rel)) $zip->setCompressionName('web/' . $rel, ZipArchive::CM_STORE);
         $n++;
@@ -2302,7 +2354,9 @@ function planb_copia_completa(WP_REST_Request $req)
     $ok = $zip->close();
     @unlink($sql);
     if (!$ok || !is_file($zipf)) return new WP_Error('zip', 'No se pudo cerrar el zip (¿falta espacio?)', array('status' => 500));
-    return array('copia' => $id, 'archivos' => $n, 'tablas' => $tablas, 'bytes' => filesize($zipf), 'sha256' => hash_file('sha256', $zipf));
+    $r = array('copia' => $id, 'archivos' => $n, 'tablas' => $tablas, 'bytes' => filesize($zipf), 'sha256' => hash_file('sha256', $zipf));
+    if ($faltan) { $r['incompleta'] = true; $r['faltan'] = array_slice($faltan, 0, 50); $r['faltan_total'] = count($faltan); }
+    return $r;
 }
 function planb_copia_enlace(WP_REST_Request $req)
 {

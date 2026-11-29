@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.45
+ * Version: 1.7.46
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.45');
+define('PLANB_CONECTOR_VERSION', '1.7.46');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -436,7 +436,11 @@ function planb_bots_frenados()
 if ($GLOBALS['planb_bots'] = planb_bots_frenados()) {
     $ua = isset($_SERVER['HTTP_USER_AGENT']) ? (string)$_SERVER['HTTP_USER_AGENT'] : '';
     $esRobots = isset($_SERVER['REQUEST_URI']) && strpos((string)$_SERVER['REQUEST_URI'], 'robots.txt') !== false;
-    if ($ua !== '' && !$esRobots) foreach ($GLOBALS['planb_bots'] as $b) {
+    // 1.7.46 (auditoría 2.9.0, N1): nunca se bloquea al panel (peticiones firmadas o su navegador) ni con nombres de menos
+    // de 5 letras, aunque la lista los traiga (así un nombre mal puesto no puede dejar la web en 403 sin vuelta atrás)
+    $esPanel = !empty($_SERVER['HTTP_X_PLANB_FIRMA']) || stripos($ua, 'PanelPlanB') !== false;
+    if ($ua !== '' && !$esRobots && !$esPanel) foreach ($GLOBALS['planb_bots'] as $b) {
+        if (strlen($b) < 5 || stripos('Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome Safari Firefox Gecko Edg OPR Mobile Googlebot bingbot', $b) !== false) continue;
         if (stripos($ua, $b) !== false) { if (!headers_sent()) { status_header(403); header('Content-Type: text/plain; charset=utf-8'); } echo 'Acceso no permitido.'; exit; }
     }
     add_filter('robots_txt', function ($txt) {
@@ -905,7 +909,7 @@ function planb_bots_guardar(WP_REST_Request $req)
 {
     $p = $req->get_json_params();
     $lista = array();
-    foreach ((array)(isset($p['bots']) ? $p['bots'] : array()) as $b) { $b = preg_replace('/[^A-Za-z0-9 ._-]/', '', (string)$b); if ($b !== '') $lista[] = substr($b, 0, 60); }
+    foreach ((array)(isset($p['bots']) ? $p['bots'] : array()) as $b) { $b = preg_replace('/[^A-Za-z0-9 ._-]/', '', (string)$b); if (strlen($b) >= 5) $lista[] = substr($b, 0, 60); }
     $lista = array_values(array_unique($lista));
     if ($lista) update_option('planb_bots_frenados', $lista, true); else delete_option('planb_bots_frenados');
     $f = rtrim(ABSPATH, '/') . '/robots.txt'; $fisico = false;
@@ -1137,9 +1141,14 @@ function planb_crear_punto(WP_REST_Request $req)
     // 1.7.37: si algo falla, se borra el punto a medias y NO se toca ninguno de los anteriores
     $mal = function ($msg) use ($dir) { planb_borrar_arbol($dir); return new WP_Error('punto', $msg, array('status' => 500)); };
     // Archivos
+    $raiz = rtrim(ABSPATH, '/');
+    // 1.7.46 (revisión 2.9.0, crítico 1): si wp-content está fuera de la carpeta de WordPress, el punto no llevaría plugins ni
+    // temas y restaurarlo dejaría la web sin ellos. En ese caso no se hace el punto (y la actualización no se hace).
+    $contReal = rtrim(str_replace('\\', '/', WP_CONTENT_DIR), '/');
+    if (strpos($contReal . '/', str_replace('\\', '/', $raiz) . '/') !== 0) return $mal('La carpeta de plugins y temas está fuera de la de WordPress: la copia no los incluiría, así que no se toca la web');
+    $relCont = ltrim(substr($contReal, strlen(str_replace('\\', '/', $raiz))), '/');
     $zip = new ZipArchive();
     if ($zip->open($dir . '/archivos.zip', ZipArchive::CREATE) !== true) return $mal('No se pudo crear el zip');
-    $raiz = rtrim(ABSPATH, '/');
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($raiz, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
     $n = 0;
     foreach ($it as $f) {
@@ -1154,7 +1163,11 @@ function planb_crear_punto(WP_REST_Request $req)
     if ($bytesZip < 1024) return $mal('El zip ha salido vacío');
     $zc = new ZipArchive();
     if ($zc->open($dir . '/archivos.zip') !== true || $zc->numFiles < 10) return $mal('El zip no se puede leer después de crearlo');
+    // 1.7.46: el punto tiene que llevar los plugins y los temas (si no, restaurarlo los borraría)
+    $tienePl = $zc->locateName($relCont . '/plugins/') !== false || $zc->locateName($relCont . '/plugins') !== false;
+    $tieneTh = $zc->locateName($relCont . '/themes/') !== false || $zc->locateName($relCont . '/themes') !== false;
     $zc->close();
+    if (!$tienePl || !$tieneTh) return $mal('La copia no incluye las carpetas de plugins y temas: no se toca la web');
     // Base de datos (solo las tablas de esta web, sin las de otra web de la misma base). 1.7.39: como .php que no enseña nada
     $sqlf = $dir . '/bd.sql.php';
     $h = planb_sql_abrir_escritura($sqlf);

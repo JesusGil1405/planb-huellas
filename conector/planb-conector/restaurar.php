@@ -76,37 +76,44 @@ function planb_rs_preparar($dirPunto)
  */
 function planb_rs_cambiar($dirPunto, $tmp, $raiz, $contenido)
 {
+    // 1.7.46 (revisión 2.9.0, crítico 1): todo o nada. Antes de mover nada se comprueba que el punto trae plugins y temas;
+    // después se comprueba que cada elemento está en su sitio; si algo falla, se deja todo como estaba y NO se dice «ok».
+    $relCont = ltrim(substr($contenido, strlen($raiz)), '/');
+    $base = '';
+    foreach (array($relCont, 'wp-content', basename($contenido)) as $cand) {
+        if ($cand !== '' && is_dir($tmp . '/' . $cand . '/plugins') && is_dir($tmp . '/' . $cand . '/themes')) { $base = $tmp . '/' . $cand; break; }
+    }
+    $listar = function ($d) { $o = array(); foreach ((array)glob($d . '/*') as $p) { $b = basename($p); if ($b !== 'planb-conector' && $b !== 'index.php') $o[] = $b; } return $o; };
+    if ($base === '' || !$listar($base . '/plugins') || !$listar($base . '/themes'))
+        return array('ok' => false, 'problemas' => array('el punto no trae las carpetas de plugins y temas: no se ha tocado nada'));
     $pap = $dirPunto . '/papelera-' . date('His');
     @mkdir($pap, 0755, true);
-    $problemas = array();
-    $relCont = ltrim(substr($contenido, strlen($raiz)), '/'); // normalmente «wp-content»
+    $problemas = array(); $puestos = array();
     foreach (array('plugins', 'themes') as $c) {
         $actual = $contenido . '/' . $c;
-        $nuevo = $tmp . '/' . $relCont . '/' . $c;
+        $nuevo = $base . '/' . $c;
         @mkdir($pap . '/' . $c, 0755, true);
-        // Lo que hay ahora y no está en el punto → a la papelera; lo que está en los dos → se cambia
-        foreach ((array)glob($actual . '/*') as $p) {
-            $b = basename($p);
-            if ($b === 'planb-conector') continue;
-            if (!planb_rs_mover($p, $pap . '/' . $c . '/' . $b)) $problemas[] = "no se pudo apartar $c/$b";
-        }
-        foreach ((array)glob($nuevo . '/*') as $p) {
-            $b = basename($p);
-            if ($b === 'planb-conector') continue;
-            if (!planb_rs_mover($p, $actual . '/' . $b)) $problemas[] = "no se pudo poner $c/$b";
-        }
-        // Comprobación: cada plugin o tema del punto tiene que estar en su sitio; si no, se devuelve el que había
-        foreach ((array)glob($pap . '/' . $c . '/*') as $p) {
-            $b = basename($p);
-            if (!file_exists($actual . '/' . $b) && in_array("no se pudo poner $c/$b", $problemas, true)) planb_rs_mover($p, $actual . '/' . $b);
-        }
-        if (is_dir($nuevo)) planb_rs_borrar($nuevo);
+        foreach ($listar($actual) as $b) if (!planb_rs_mover($actual . '/' . $b, $pap . '/' . $c . '/' . $b)) $problemas[] = "no se pudo apartar $c/$b";
+        if ($problemas) break;
+        foreach ($listar($nuevo) as $b) { if (planb_rs_mover($nuevo . '/' . $b, $actual . '/' . $b)) $puestos[] = array($c, $b); else $problemas[] = "no se pudo poner $c/$b"; }
+        if ($problemas) break;
+        // Comprobación: cada plugin o tema del punto está en su sitio
+        foreach ($puestos as $pu) if ($pu[0] === $c && !file_exists($actual . '/' . $pu[1])) $problemas[] = "falta $c/" . $pu[1] . ' después de ponerlo';
+        if ($problemas) break;
     }
-    // El resto (núcleo de WordPress, wp-config, mu-plugins…) se copia encima
+    if ($problemas) {
+        // Vuelta atrás completa: se quita lo puesto y se devuelve lo apartado
+        foreach ($puestos as $pu) { @mkdir($pap . '/_puestos/' . $pu[0], 0755, true); planb_rs_mover($contenido . '/' . $pu[0] . '/' . $pu[1], $pap . '/_puestos/' . $pu[0] . '/' . $pu[1]); }
+        foreach (array('plugins', 'themes') as $c) foreach ((array)glob($pap . '/' . $c . '/*') as $p) { $b = basename($p); if (!file_exists($contenido . '/' . $c . '/' . $b)) planb_rs_mover($p, $contenido . '/' . $c . '/' . $b); }
+        planb_rs_borrar($tmp);
+        return array('ok' => false, 'problemas' => array_merge($problemas, array('se ha dejado todo como estaba')));
+    }
+    // El resto (núcleo de WordPress, wp-config, mu-plugins…) se copia encima (sin volver a copiar plugins y temas)
+    foreach (array('plugins', 'themes') as $c) if (is_dir($base . '/' . $c)) planb_rs_borrar($base . '/' . $c);
     if (!planb_rs_copiar($tmp, $raiz)) $problemas[] = 'algunos archivos del núcleo no se pudieron copiar';
     planb_rs_borrar($tmp);
     if (!$problemas) planb_rs_borrar($pap);
-    return array('ok' => !$problemas, 'problemas' => $problemas);
+    return array('ok' => !$problemas, 'problemas' => $problemas, 'plugins' => count($listar($contenido . '/plugins')), 'temas' => count($listar($contenido . '/themes')));
 }
 
 /**

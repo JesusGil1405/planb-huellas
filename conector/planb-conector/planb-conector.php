@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.48
+ * Version: 1.7.49
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.48');
+define('PLANB_CONECTOR_VERSION', '1.7.49');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -2500,19 +2500,14 @@ function planb_pago_prueba(WP_REST_Request $req)
         foreach ((array)$req->get_param('pedidos') as $id) if (!in_array((int)$id, $hechos, true) && wc_get_order((int)$id)) $quedan[] = (int)$id;
         return array('borrados' => $hechos, 'quedan' => $quedan, 'barridos' => $barridos);
     }
-    // 1.7.45: por defecto solo en la COPIA de prueba. En la tienda real solo si el panel lo pide expresamente (permiso
-    // por tienda, con el código del móvil), sin plugin de facturas (no dejar huecos en la serie) y como mucho 1 vez al día.
+    // 1.7.49 (Jesús, 30/11/2026): NUNCA en la tienda real (ni con permiso): solo en la COPIA de prueba, que es otra web con su
+    // propia base de datos (no toca pedidos, existencias ni clientes de la real). Y en la copia, tampoco si la tienda tiene un
+    // plugin que se conecta a un sistema de fuera (ERP, facturación, marketplaces, almacén): podría avisarle de una «venta».
     $esCopia = strpos((string)home_url(), 'planb-clon') !== false;
-    if (!$esCopia) {
-        if ((string)$req->get_param('real') !== '1') return array('probado' => false, 'motivo' => 'en la tienda real solo con permiso expreso de esta tienda');
-        $activos = (array)get_option('active_plugins', array());
-        // 1.7.47: también los plugins activados para toda la red (multisitio)
-        if (is_multisite()) $activos = array_merge($activos, array_keys((array)get_site_option('active_sitewide_plugins', array())));
-        foreach ($activos as $pl) if (preg_match('/invoice|factura|wpo-wcpdf|pdf-invoices|sequential-order|holded|quipu|facturascripts|billin/i', (string)$pl)) return array('probado' => false, 'motivo' => 'la tienda tiene un plugin de facturas: en la tienda real no se prueba (podría dejar un hueco en la numeración)');
-        $dia = (array)get_option('planb_pago_prueba_dia', array());
-        if (isset($dia['d']) && $dia['d'] === gmdate('Y-m-d') && (int)$dia['n'] >= 1) return array('probado' => false, 'motivo' => 'ya se probó hoy en la tienda real (máximo 1 al día, para no activar el antifraude del banco)');
-        update_option('planb_pago_prueba_dia', array('d' => gmdate('Y-m-d'), 'n' => (isset($dia['d']) && $dia['d'] === gmdate('Y-m-d') ? (int)$dia['n'] : 0) + 1), false);
-    }
+    if (!$esCopia) return array('probado' => false, 'motivo' => 'en la tienda real no se hacen pedidos de prueba: solo en la copia de prueba');
+    $activos = (array)get_option('active_plugins', array());
+    if (is_multisite()) $activos = array_merge($activos, array_keys((array)get_site_option('active_sitewide_plugins', array())));
+    foreach ($activos as $pl) if (preg_match('/erp|odoo|holded|quipu|facturascripts|factusol|billin|a3|sage|invoice|factura|sequential-order|sync|stock|inventor|almacen|amazon|ebay|lengow|channable|beezup|shopify|miravia|aliexpress|zapier|webhook/i', (string)$pl)) return array('probado' => false, 'motivo' => 'la tienda tiene un plugin que se conecta a un sistema de fuera (' . basename(dirname((string)$pl)) . '): no se prueba ni en la copia');
     $pasarela = sanitize_key((string)$req->get_param('pasarela'));
     $todas = WC()->payment_gateways() ? WC()->payment_gateways()->payment_gateways() : array();
     if ($pasarela === '' || !isset($todas[$pasarela])) return array('probado' => false, 'motivo' => 'pasarela no encontrada');

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.51
+ * Version: 1.7.52
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.51');
+define('PLANB_CONECTOR_VERSION', '1.7.52');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -215,6 +215,8 @@ function planb_importar_copia(WP_REST_Request $req)
     if ($viejoPref === null) { @unlink($sqlf); $zip->close(); @unlink($zipf); planb_imp_estado('error', array('error' => 'no encuentro las tablas de WordPress en la copia')); return new WP_Error('planb', 'Copia sin tablas de WordPress', array('status' => 500)); }
     $pref = $wpdb->prefix;
     if ($pref === '') { $zip->close(); @unlink($sqlf); @unlink($zipf); planb_imp_estado('error', array('error' => 'prefijo vacío')); return new WP_Error('planb', 'Prefijo vacío: no se borra nada', array('status' => 409)); }
+    // 1.7.52 (N7): el volcado tiene que terminar en «-- FIN» ANTES de borrar ninguna tabla (si se cortó, no se toca la web)
+    if (!planb_sql_termina_en_fin($sqlf)) { $zip->close(); @unlink($sqlf); @unlink($zipf); planb_imp_estado('error', array('error' => 'la base de datos de la copia está cortada (no termina en -- FIN): no se ha tocado nada')); return new WP_Error('planb', 'Copia con la base de datos cortada: no se ha tocado nada', array('status' => 500)); }
     foreach (planb_tablas_propias($pref) as $t) $wpdb->query("DROP TABLE IF EXISTS `$t`"); // 1.7.39: solo las de esta web
     $h = fopen($sqlf, 'r'); $buf = ''; $err = 0;
     $wpdb->query('SET foreign_key_checks=0');
@@ -1298,6 +1300,8 @@ function planb_restaurar(WP_REST_Request $req)
     $prep = planb_rs_preparar($dir);
     if (empty($prep['ok'])) return new WP_Error('zip', 'No se restaura: ' . $prep['error'], array('status' => 500));
     // 1) Base de datos: solo sentencias de esta web (ni otras bases, ni usuarios, ni tablas de otra web de la misma base)
+    // 1.7.52 (N7): un punto que dice tener «-- FIN» y no lo tiene al final está cortado: se rechaza ANTES de borrar ninguna tabla
+    if (is_array($info) && !empty($info['fin']) && !planb_sql_termina_en_fin($sqlf)) return new WP_Error('punto_cortado', 'El punto de restauración está cortado (su base de datos no termina en -- FIN): no se restaura, no se ha tocado nada', array('status' => 409));
     $todas = (array)$wpdb->get_col('SHOW TABLES');
     $pre = $wpdb->prefix; $otros = planb_otros_prefijos($todas, $pre);
     $rs = planb_sql_ejecutar($sqlf, function ($q) use ($wpdb) { return $wpdb->query($q) !== false; }, function ($q) use ($pre, $otros) { return planb_sql_sentencia_permitida($q, $pre, $otros); });
@@ -1459,7 +1463,8 @@ function planb_vaciar_caches()
         if (has_action('wphb_clear_page_cache')) { do_action('wphb_clear_page_cache'); $hecho[] = 'Hummingbird'; }
         if (class_exists('\\Elementor\\Plugin') && isset(\Elementor\Plugin::$instance->files_manager)) { \Elementor\Plugin::$instance->files_manager->clear_cache(); $hecho[] = 'Elementor'; }
         if (function_exists('et_core_page_resource_auto_clear')) { et_core_page_resource_auto_clear(); $hecho[] = 'Divi'; }
-    } catch (Throwable $e) { $hecho[] = 'error: ' . $e->getMessage(); }
+    } catch (Exception $e) { $hecho[] = 'error: ' . $e->getMessage(); }
+    catch (Throwable $e) { $hecho[] = 'error: ' . $e->getMessage(); }
     wp_cache_flush();
     if (function_exists('opcache_reset')) @opcache_reset();
     return $hecho;
@@ -1510,6 +1515,9 @@ function planb_mant_estado()
     $el = (string)get_option('elementor_maintenance_mode_mode');
     return array('panel' => is_file(WPMU_PLUGIN_DIR . '/planb-mantenimiento.php'), 'desde' => get_option('planb_mant_desde') ?: null, 'plugins' => $activos, 'elementor' => $el !== '' ? $el : null);
 }
+/**
+ * 1.7.52 · Compatible con PHP 5.6: catch (Exception) antes de catch (Throwable) al vaciar cachés; restaurar acepta una web cuyo único plugin es el conector.
+ */
 /**
  * 1.7.51 · Una web RETIRADA (en mantenimiento) con las actualizaciones encendidas: el panel tiene que comprobar la web de verdad
  * antes y después de actualizar. Sus peticiones llevan «X-Planb-Ver: hora.firma» (firma con la clave de esta web, válida 15
@@ -2087,7 +2095,7 @@ function planb_paquetes_dir($crear = false)
 {
     foreach ((array)glob(WP_CONTENT_DIR . '/planb-paquetes-*', GLOB_ONLYDIR) as $d) return $d;
     if (!$crear) return '';
-    $d = WP_CONTENT_DIR . '/planb-paquetes-' . bin2hex(random_bytes(16));
+    $d = WP_CONTENT_DIR . '/planb-paquetes-' . planb_aleatorio(32);
     wp_mkdir_p($d);
     @file_put_contents($d . '/index.php', "<?php // Silencio\n");
     @file_put_contents($d . '/.htaccess', "Require all denied\nDeny from all\n");

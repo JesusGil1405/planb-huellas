@@ -84,7 +84,8 @@ function planb_rs_cambiar($dirPunto, $tmp, $raiz, $contenido)
         if ($cand !== '' && is_dir($tmp . '/' . $cand . '/plugins') && is_dir($tmp . '/' . $cand . '/themes')) { $base = $tmp . '/' . $cand; break; }
     }
     $listar = function ($d) { $o = array(); foreach ((array)glob($d . '/*') as $p) { $b = basename($p); if ($b !== 'planb-conector' && $b !== 'index.php') $o[] = $b; } return $o; };
-    if ($base === '' || !$listar($base . '/plugins') || !$listar($base . '/themes'))
+    // 1.7.52: una web cuyo único plugin es el conector no trae otros plugins y es correcto; solo se exigen las carpetas y algún tema
+    if ($base === '' || !$listar($base . '/themes'))
         return array('ok' => false, 'problemas' => array('el punto no trae las carpetas de plugins y temas: no se ha tocado nada'));
     $pap = $dirPunto . '/papelera-' . date('His');
     @mkdir($pap, 0755, true);

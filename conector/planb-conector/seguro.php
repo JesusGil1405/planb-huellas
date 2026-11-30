@@ -192,6 +192,21 @@ function planb_sql_completa($s)
     return substr_count($s, "'") % 2 === 0;
 }
 
+/** 1.7.52 (N7): ¿el volcado termina en la línea «-- FIN …»? Se mira ANTES de borrar ninguna tabla. */
+function planb_sql_termina_en_fin($ruta)
+{
+    $t = @filesize($ruta);
+    if (!$t) return false;
+    $h = @fopen($ruta, 'r');
+    if (!$h) return false;
+    fseek($h, max(0, $t - 400));
+    $cola = (string)fread($h, 400);
+    fclose($h);
+    $lineas = preg_split('/\r?\n/', rtrim($cola));
+    $ultima = (string)end($lineas);
+    return strpos($ultima, '-- FIN ') === 0;
+}
+
 /**
  * Ejecuta un volcado sentencia a sentencia. $ejecutor($sql) devuelve true si fue bien. $permitida($sql) decide si se
  * ejecuta (las no permitidas se saltan y se cuentan). Devuelve array(errores, hechas, bloqueadas, incompleta).

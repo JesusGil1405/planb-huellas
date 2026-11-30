@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.49
+ * Version: 1.7.50
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.49');
+define('PLANB_CONECTOR_VERSION', '1.7.50');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -440,7 +440,8 @@ if ($GLOBALS['planb_bots'] = planb_bots_frenados()) {
     // de 5 letras, aunque la lista los traiga (así un nombre mal puesto no puede dejar la web en 403 sin vuelta atrás)
     $esPanel = !empty($_SERVER['HTTP_X_PLANB_FIRMA']) || stripos($ua, 'PanelPlanB') !== false;
     if ($ua !== '' && !$esRobots && !$esPanel) foreach ($GLOBALS['planb_bots'] as $b) {
-        if (strlen($b) < 5 || stripos('Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome Safari Firefox Gecko Edg OPR Mobile Googlebot bingbot', $b) !== false) continue;
+        // 1.7.50 (revisión 2.9.9, prompt 4a): la misma idea que el panel: nada que salga en un navegador normal de Windows, Mac, Linux, Android o iOS
+        if (strlen($b) < 5 || stripos('Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome Safari Firefox Gecko Edg OPR Mobile Googlebot bingbot (Windows NT 10.0; Win64; x64; WOW64; Trident) (Macintosh; Intel Mac OS X 10_15_7; ARM) (X11; Ubuntu; Linux x86_64; aarch64; armv7l) (iPhone; iPad; CPU OS like Mac OS X) (Linux; Android 14) Version/17.6 Mobile/15E148', $b) !== false) continue;
         if (stripos($ua, $b) !== false) { if (!headers_sent()) { status_header(403); header('Content-Type: text/plain; charset=utf-8'); } echo 'Acceso no permitido.'; exit; }
     }
     add_filter('robots_txt', function ($txt) {
@@ -1147,6 +1148,9 @@ function planb_excluido($rel)
 {
     $fuera = array('.git/', '.svn/', 'node_modules/', 'wp-content/uploads/', 'wp-content/cache/', 'wp-content/planb-puntos/', 'wp-content/upgrade/', 'wp-content/backups', 'wp-content/updraft', 'wp-content/ai1wm-backups', 'wp-content/backup-db', 'wp-content/wflogs', 'wp-content/et-cache', 'wp-snapshots/', 'planb-clon');
     foreach ($fuera as $x) if (strpos($rel, $x) === 0) return true;
+    // 1.7.50 (revisión 2.9.9, S13): el wp-config.php (contraseña de la base de datos y claves) no entra en el zip del punto: si el
+    // servidor deja descargar el zip (nginx no hace caso del .htaccess), no lleva secretos. Al restaurar se queda el de la web.
+    if ($rel === 'wp-config.php') return true;
     if (strpos($rel, 'wp-content/planb-cuarentena/') === 0) return true;
     // Otra web dentro de esta (p. ej. /tienda/ o /alimentacion/ con su propio WordPress): no es de esta web
     static $otras = null;

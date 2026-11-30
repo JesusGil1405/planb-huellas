@@ -534,6 +534,20 @@ function planb_limpiar(WP_REST_Request $req)
                 continue;
             }
         }
+        // 1.7.53 (Jesús, 30/11/2026, trabe.org): un comentario de spam del que no se consigue quitar solo el enlace (texto raro, etiquetas
+        // partidas…) pasa a la carpeta de spam de WordPress, que es reversible («Deshacer limpieza» lo devuelve a como estaba).
+        if ($nuevo === $v && $t === $wpdb->comments && $col === 'comment_content') {
+            $ap = (string)$wpdb->get_var($wpdb->prepare('SELECT comment_approved FROM `' . $t . '` WHERE `' . $pk . '`=%s', $id));
+            if ($ap !== 'spam') {
+                $deshacer['bd'][] = array($t, $pk, $id, 'comment_approved', $ap, 'valor');
+                $wpdb->update($t, array('comment_approved' => 'spam'), array($pk => $id));
+                $cm = function_exists('get_comment') ? get_comment((int)$id) : null;
+                if ($cm && function_exists('wp_update_comment_count')) wp_update_comment_count((int)$cm->comment_post_ID);
+                if (function_exists('clean_comment_cache')) clean_comment_cache((int)$id);
+                $hecho[] = 'Comentario de spam movido a la carpeta de spam (no se podía quitar solo el enlace): #' . $id;
+            }
+            continue;
+        }
         if ($nuevo === $v) { $fallos[] = 'Sin cambios en ' . $t . ' #' . $id . ' (hay que mirarlo a mano)'; continue; }
         // Seguro: si se quitase más de la mitad del contenido normal, no se toca (puede que no sea solo spam)
         $limpioAntes = strlen(strip_tags(preg_replace('/<a\s[^>]*>.*?<\/a>/is', '', $v)));

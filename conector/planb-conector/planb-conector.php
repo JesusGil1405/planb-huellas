@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.50
+ * Version: 1.7.51
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.50');
+define('PLANB_CONECTOR_VERSION', '1.7.51');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -1510,6 +1510,20 @@ function planb_mant_estado()
     $el = (string)get_option('elementor_maintenance_mode_mode');
     return array('panel' => is_file(WPMU_PLUGIN_DIR . '/planb-mantenimiento.php'), 'desde' => get_option('planb_mant_desde') ?: null, 'plugins' => $activos, 'elementor' => $el !== '' ? $el : null);
 }
+/**
+ * 1.7.51 · Una web RETIRADA (en mantenimiento) con las actualizaciones encendidas: el panel tiene que comprobar la web de verdad
+ * antes y después de actualizar. Sus peticiones llevan «X-Planb-Ver: hora.firma» (firma con la clave de esta web, válida 15
+ * minutos). Nadie más puede saltarse la página de mantenimiento.
+ */
+function planb_ver_ok()
+{
+    $h = isset($_SERVER['HTTP_X_PLANB_VER']) ? (string)$_SERVER['HTTP_X_PLANB_VER'] : '';
+    if (!preg_match('/^(\d{10})\.([a-f0-9]{64})$/', $h, $m)) return false;
+    if (abs(time() - (int)$m[1]) > 900) return false;
+    $sec = (string)get_option('planb_secreto');
+    if ($sec === '') return false;
+    return hash_equals(hash_hmac('sha256', 'ver' . $m[1], $sec), $m[2]);
+}
 function planb_mantenimiento(WP_REST_Request $req)
 {
     $f = WPMU_PLUGIN_DIR . '/planb-mantenimiento.php';
@@ -1534,6 +1548,7 @@ function planb_mantenimiento(WP_REST_Request $req)
     $c = "<?php\n/* Plan B: modo mantenimiento puesto desde el panel (lo quita el panel). */\n"
        . "add_action('template_redirect', function () {\n"
        . "    if (is_user_logged_in() || is_admin() || (defined('DOING_CRON') && DOING_CRON) || (defined('REST_REQUEST') && REST_REQUEST)) return;\n"
+       . "    if (function_exists('planb_ver_ok') && planb_ver_ok()) return; // 1.7.51: las comprobaciones firmadas del panel ven la web\n"
        . "    \$t = " . var_export(htmlspecialchars($titulo, ENT_QUOTES, 'UTF-8'), true) . "; \$x = " . var_export(htmlspecialchars($texto, ENT_QUOTES, 'UTF-8'), true) . ";\n"
        . "    status_header(503); header('Retry-After: 3600'); nocache_headers(); header('Content-Type: text/html; charset=utf-8');\n"
        . "    echo '<!doctype html><!-- planb-mantenimiento --><html lang=\"es\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>' . \$t . '</title>'\n"

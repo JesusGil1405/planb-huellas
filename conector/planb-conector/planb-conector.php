@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.54
+ * Version: 1.7.55
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.54');
+define('PLANB_CONECTOR_VERSION', '1.7.55');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -1513,9 +1513,10 @@ function planb_mant_estado()
     $activos = array();
     foreach (planb_mant_plugins() as $p) if (is_plugin_active($p)) $activos[] = $p;
     $el = (string)get_option('elementor_maintenance_mode_mode');
-    return array('panel' => is_file(WPMU_PLUGIN_DIR . '/planb-mantenimiento.php'), 'desde' => get_option('planb_mant_desde') ?: null, 'plugins' => $activos, 'elementor' => $el !== '' ? $el : null);
+    return array('suspendida' => is_file(WPMU_PLUGIN_DIR . '/planb-suspension.php'), 'panel' => is_file(WPMU_PLUGIN_DIR . '/planb-mantenimiento.php'), 'desde' => get_option('planb_mant_desde') ?: null, 'plugins' => $activos, 'elementor' => $el !== '' ? $el : null);
 }
 /**
+ * 1.7.55 · «Suspender» (mantenimiento con bloqueo=1): la web contesta 503 vacío a TODOS, también a wp-admin y a quien tenga sesión; solo el panel (su API y sus comprobaciones firmadas) la ve y la reactiva (mantenimiento con poner=0). Un archivo en mu-plugins.
  * 1.7.54 · Limpieza: el informe dice siempre qué pasó con cada fila de la base de datos (también «ya estaba en spam», «ya no existe» o «no permitida»).
  * 1.7.53 · Limpieza: un comentario de spam del que no se puede quitar solo el enlace pasa a la carpeta de spam de WordPress (reversible con «Deshacer limpieza») en vez de quedar con «Sin cambios».
  * 1.7.52 · Compatible con PHP 5.6: catch (Exception) antes de catch (Throwable) al vaciar cachés; restaurar acepta una web cuyo único plugin es el conector.
@@ -1538,8 +1539,27 @@ function planb_mantenimiento(WP_REST_Request $req)
 {
     $f = WPMU_PLUGIN_DIR . '/planb-mantenimiento.php';
     if ($req->get_param('mirar')) return planb_mant_estado();
+    $fs = WPMU_PLUGIN_DIR . '/planb-suspension.php';
+    if ($req->get_param('bloqueo')) {
+        // 1.7.55 · Suspender: 503 vacío para todos (también wp-admin y con sesión). Solo la API del conector y las comprobaciones firmadas del panel pasan.
+        if (!is_dir(WPMU_PLUGIN_DIR)) wp_mkdir_p(WPMU_PLUGIN_DIR);
+        $c = "<?php\n/* Plan B: web SUSPENDIDA desde el panel. Solo el panel la reactiva. */\n"
+           . "if (defined('WP_CLI') && WP_CLI) return;\n"
+           . "\$u = isset(\$_SERVER['REQUEST_URI']) ? (string)\$_SERVER['REQUEST_URI'] : '';\n"
+           . "if (strpos(\$u, '/wp-json/planb/v1/') !== false || strpos(\$u, 'rest_route=/planb/v1/') !== false || strpos(\$u, 'rest_route=%2Fplanb%2Fv1%2F') !== false) return;\n"
+           . "\$h = isset(\$_SERVER['HTTP_X_PLANB_VER']) ? (string)\$_SERVER['HTTP_X_PLANB_VER'] : '';\n"
+           . "if (preg_match('/^(\\d{10})\\.([a-f0-9]{64})\$/', \$h, \$m) && abs(time() - (int)\$m[1]) <= 900 && function_exists('get_option')) { \$sec = (string)get_option('planb_secreto'); if (\$sec !== '' && hash_equals(hash_hmac('sha256', 'ver' . \$m[1], \$sec), \$m[2])) return; }\n"
+           . "if (!headers_sent()) { header('HTTP/1.1 503 Service Unavailable'); header('Retry-After: 86400'); header('Cache-Control: no-store'); }\n"
+           . "exit;\n";
+        $ok = @file_put_contents($fs, $c) !== false;
+        if ($ok) update_option('planb_susp_desde', gmdate('c'), false);
+        if (function_exists('planb_vaciar_caches')) planb_vaciar_caches();
+        return array('suspendida' => $ok) + planb_mant_estado();
+    }
     if (!$req->get_param('poner')) {
         $ok = is_file($f) ? @unlink($f) : true;
+        if (is_file($fs)) { $ok = @unlink($fs) && $ok; }
+        delete_option('planb_susp_desde');
         delete_option('planb_mant_desde');
         $quitados = array();
         if ($req->get_param('quitar_plugins')) {

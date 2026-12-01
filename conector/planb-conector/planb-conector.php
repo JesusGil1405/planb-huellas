@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.55
+ * Version: 1.7.56
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.55');
+define('PLANB_CONECTOR_VERSION', '1.7.56');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -814,6 +814,7 @@ add_action('rest_api_init', function () {
         'empaquetar-plugin' => array('POST', 'planb_empaquetar_plugin'),
         'oew-arranque' => array('POST', 'planb_oew_arranque'),
         'mantenimiento' => array('POST', 'planb_mantenimiento'),
+        'arreglos' => array('POST', 'planb_arreglos'),
         'escudo' => array('POST', 'planb_escudo_ruta'),
         'importar-copia' => array('POST', 'planb_importar_copia'),
         'importacion' => array('GET', 'planb_importacion'),
@@ -1516,6 +1517,7 @@ function planb_mant_estado()
     return array('suspendida' => is_file(WPMU_PLUGIN_DIR . '/planb-suspension.php'), 'panel' => is_file(WPMU_PLUGIN_DIR . '/planb-mantenimiento.php'), 'desde' => get_option('planb_mant_desde') ?: null, 'plugins' => $activos, 'elementor' => $el !== '' ? $el : null);
 }
 /**
+ * 1.7.56 · «arreglos»: crea el aviso legal y la política de privacidad con el texto que manda el panel y los enlaza en el pie (un archivo en mu-plugins; no pisa páginas que ya existían; se puede quitar), y rellena el texto «alt» de las imágenes que no lo tienen (reversible).
  * 1.7.55 · «Suspender» (mantenimiento con bloqueo=1): la web contesta 503 vacío a TODOS, también a wp-admin y a quien tenga sesión; solo el panel (su API y sus comprobaciones firmadas) la ve y la reactiva (mantenimiento con poner=0). Un archivo en mu-plugins.
  * 1.7.54 · Limpieza: el informe dice siempre qué pasó con cada fila de la base de datos (también «ya estaba en spam», «ya no existe» o «no permitida»).
  * 1.7.53 · Limpieza: un comentario de spam del que no se puede quitar solo el enlace pasa a la carpeta de spam de WordPress (reversible con «Deshacer limpieza») en vez de quedar con «Sin cambios».
@@ -1590,6 +1592,86 @@ function planb_mantenimiento(WP_REST_Request $req)
     if ($ok) update_option('planb_mant_desde', gmdate('c'), false);
     if (function_exists('planb_vaciar_caches')) planb_vaciar_caches();
     return array('puesto' => $ok) + planb_mant_estado();
+}
+
+
+/**
+ * 1.7.56 · Arreglos de las revisiones, a petición del panel (que = legal | legal_quitar | alt | alt_quitar).
+ *  legal: crea (o actualiza, si las creó el panel) «Aviso legal» y «Política de privacidad» con el texto recibido y las enlaza en el pie.
+ *         Si ya existía una página con ese nombre que NO es del panel, no la toca y solo la enlaza.
+ *  alt:   pone el texto «alt» (el título limpio) a las imágenes de la biblioteca que no tienen ninguno. Se apuntan para poder deshacerlo.
+ */
+function planb_arreglos(WP_REST_Request $req)
+{
+    global $wpdb;
+    $que = (string)$req->get_param('que');
+    $fl = WPMU_PLUGIN_DIR . '/planb-legal-pie.php';
+    if ($que === 'legal') {
+        $textos = array('aviso' => array('Aviso legal', 'aviso-legal', (string)$req->get_param('aviso')), 'privacidad' => array('Política de privacidad', 'politica-de-privacidad', (string)$req->get_param('privacidad')));
+        $reg = get_option('planb_legal_paginas');
+        if (!is_array($reg)) $reg = array();
+        $out = array(); $ids = array();
+        foreach ($textos as $k => $t) {
+            if (trim($t[2]) === '') return new WP_Error('texto', 'Falta el texto de ' . $t[0], array('status' => 400));
+            $html = wpautop(esc_html(substr($t[2], 0, 20000)));
+            $id = isset($reg[$k]['id']) ? (int)$reg[$k]['id'] : 0;
+            if ($id && get_post($id) && get_post_status($id) !== 'trash') {
+                wp_update_post(array('ID' => $id, 'post_content' => $html, 'post_status' => 'publish'));
+                $out[$k] = 'actualizada'; $ids[$k] = $id;
+                continue;
+            }
+            $ex = get_page_by_path($t[1]);
+            if ($ex && get_post_status($ex->ID) === 'publish') { $out[$k] = 'ya existía (no se toca)'; $ids[$k] = (int)$ex->ID; continue; }
+            $nuevo = wp_insert_post(array('post_type' => 'page', 'post_status' => 'publish', 'post_title' => $t[0], 'post_name' => $t[1], 'post_content' => $html), true);
+            if (is_wp_error($nuevo)) return new WP_Error('crear', 'No se pudo crear ' . $t[0] . ': ' . $nuevo->get_error_message(), array('status' => 500));
+            $reg[$k] = array('id' => (int)$nuevo, 'creada' => gmdate('c')); $ids[$k] = (int)$nuevo; $out[$k] = 'creada';
+        }
+        update_option('planb_legal_paginas', $reg, false);
+        update_option('planb_legal_enlazar', $ids, false);
+        if (!is_dir(WPMU_PLUGIN_DIR)) wp_mkdir_p(WPMU_PLUGIN_DIR);
+        $c = "<?php\n/* Plan B: enlaces legales en el pie (puestos desde el panel; los quita el panel). */\n"
+           . "add_action('wp_footer', function () {\n"
+           . "    \$ids = get_option('planb_legal_enlazar'); if (!is_array(\$ids)) return;\n"
+           . "    \$n = array('aviso' => 'Aviso legal', 'privacidad' => 'Política de privacidad'); \$h = array();\n"
+           . "    foreach (\$n as \$k => \$t) if (!empty(\$ids[\$k]) && get_post_status((int)\$ids[\$k]) === 'publish') \$h[] = '<a href=\"' . esc_url(get_permalink((int)\$ids[\$k])) . '\">' . esc_html(\$t) . '</a>';\n"
+           . "    if (\$h) echo '<p class=\"planb-legal-pie\" style=\"text-align:center;font-size:13px;margin:0;padding:12px 16px\">' . implode(' · ', \$h) . '</p>';\n"
+           . "}, 99);\n";
+        $ok = @file_put_contents($fl, $c) !== false;
+        if (function_exists('planb_vaciar_caches')) planb_vaciar_caches();
+        return array('legal' => $ok, 'paginas' => $out, 'enlaces' => $ids);
+    }
+    if ($que === 'legal_quitar') {
+        $reg = get_option('planb_legal_paginas'); $quitadas = array();
+        if (is_array($reg)) foreach ($reg as $k => $r) if (!empty($r['id']) && get_post($r['id']) && wp_trash_post((int)$r['id'])) $quitadas[] = $k;
+        if (is_file($fl)) @unlink($fl);
+        delete_option('planb_legal_paginas'); delete_option('planb_legal_enlazar');
+        if (function_exists('planb_vaciar_caches')) planb_vaciar_caches();
+        return array('quitado' => true, 'paginas_a_la_papelera' => $quitadas);
+    }
+    if ($que === 'alt') {
+        $filas = $wpdb->get_results("SELECT p.ID, p.post_title FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON m.post_id=p.ID AND m.meta_key='_wp_attachment_image_alt' WHERE p.post_type='attachment' AND p.post_mime_type LIKE 'image/%' AND (m.meta_id IS NULL OR m.meta_value='') ORDER BY p.ID LIMIT 500");
+        $hechos = get_option('planb_alt_hechos'); if (!is_array($hechos)) $hechos = array();
+        $n = 0; $saltadas = 0;
+        foreach ((array)$filas as $f) {
+            $t = trim(preg_replace('/\s+/', ' ', str_replace(array('-', '_'), ' ', preg_replace('/\.(jpe?g|png|gif|webp|avif|svg)$/i', '', (string)$f->post_title))));
+            if ($t === '' || preg_match('/^(img|dsc|image|imagen|foto|screenshot)?\s*[\d\s]+$/i', $t)) { $saltadas++; continue; }
+            $t = function_exists('mb_substr') ? mb_substr($t, 0, 120) : substr($t, 0, 120);
+            update_post_meta((int)$f->ID, '_wp_attachment_image_alt', $t);
+            $hechos[(int)$f->ID] = $t; $n++;
+        }
+        if (count($hechos) > 5000) $hechos = array_slice($hechos, -5000, null, true);
+        update_option('planb_alt_hechos', $hechos, false);
+        if (function_exists('planb_vaciar_caches')) planb_vaciar_caches();
+        return array('alt_puestos' => $n, 'sin_titulo_util' => $saltadas, 'quedan' => max(0, count((array)$filas) - $n - $saltadas));
+    }
+    if ($que === 'alt_quitar') {
+        $hechos = get_option('planb_alt_hechos'); $n = 0;
+        if (is_array($hechos)) foreach ($hechos as $id => $t) if ((string)get_post_meta((int)$id, '_wp_attachment_image_alt', true) === (string)$t) { delete_post_meta((int)$id, '_wp_attachment_image_alt'); $n++; }
+        delete_option('planb_alt_hechos');
+        if (function_exists('planb_vaciar_caches')) planb_vaciar_caches();
+        return array('alt_quitados' => $n);
+    }
+    return new WP_Error('que', 'Arreglo desconocido', array('status' => 400));
 }
 
 /**

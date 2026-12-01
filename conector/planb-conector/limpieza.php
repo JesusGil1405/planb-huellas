@@ -506,9 +506,9 @@ function planb_limpiar(WP_REST_Request $req)
     $permitidas = planb_tablas_propias();
     foreach ((array)(isset($p['bd']) ? $p['bd'] : array()) as $x) {
         $t = (string)$x['tabla']; $pk = (string)$x['pk']; $col = (string)$x['columna']; $id = (string)$x['id'];
-        if (!in_array($t, $permitidas, true) || !preg_match('/^\w+$/', $pk) || !preg_match('/^\w+$/', $col)) continue;
+        if (!in_array($t, $permitidas, true) || !preg_match('/^\w+$/', $pk) || !preg_match('/^\w+$/', $col)) { $fallos[] = 'No se toca ' . $t . ' #' . $id . ': tabla o columna no permitida'; continue; }
         $v = $wpdb->get_var($wpdb->prepare('SELECT `' . $col . '` FROM `' . $t . '` WHERE `' . $pk . '`=%s', $id));
-        if ($v === null) continue;
+        if ($v === null) { $hecho[] = $t . ' #' . $id . ': ya no existe (nada que quitar)'; continue; }
         if (!empty($x['borrar']) && $t === $wpdb->options) {
             // Cachés (transients) con spam: se borran, WordPress las vuelve a crear limpias
             $deshacer['bd'][] = array($t, $pk, $id, $col, $v, 'fila', (string)$wpdb->get_var($wpdb->prepare('SELECT option_name FROM `' . $t . '` WHERE `' . $pk . '`=%s', $id)));
@@ -545,7 +545,7 @@ function planb_limpiar(WP_REST_Request $req)
                 if ($cm && function_exists('wp_update_comment_count')) wp_update_comment_count((int)$cm->comment_post_ID);
                 if (function_exists('clean_comment_cache')) clean_comment_cache((int)$id);
                 $hecho[] = 'Comentario de spam movido a la carpeta de spam (no se podía quitar solo el enlace): #' . $id;
-            }
+            } else $hecho[] = 'Comentario #' . $id . ': ya estaba en la carpeta de spam';
             continue;
         }
         if ($nuevo === $v) { $fallos[] = 'Sin cambios en ' . $t . ' #' . $id . ' (hay que mirarlo a mano)'; continue; }

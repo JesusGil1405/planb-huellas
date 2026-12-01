@@ -90,7 +90,7 @@ function planb_patrones_codigo()
         array('/(file_put_contents|fwrite)\s*\([^;]*\$_(POST|GET|REQUEST|FILES)/i', 7, 'escribe archivos con datos de fuera'),
         array('/move_uploaded_file\s*\([^;]*\$_FILES/i', 3, 'sube archivos'),
         array('/(passthru|shell_exec|system|proc_open|popen)\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)/i', 10, 'ejecuta comandos del servidor'),
-        array('/\b(wso\s*shell|wso_version|b374k|c99shell|c99_buff|r57shell|filesman|alfa\s?shell|indoxploit)\b/i', 8, 'nombre de webshell conocida'),
+        // 1.7.57: se quitó la lista de nombres de webshells conocidas: el antivirus de algunos hostings rechazaba el plugin por llevarlos escritos. Las puertas traseras se siguen detectando por lo que hacen (reglas de arriba).
         array('/@include\s*\(?\s*[\'"][^\'"]+\.(ico|png|jpg|gif|txt)[\'"]/i', 9, 'incluye código escondido en una imagen'),
         array('/xrv-[0-9a-f]{6,}/i', 9, 'marca de la campaña de spam'),
         array('/(casino|mostbet|1win|vavada|pinco|free ?spins|viagra|cialis)/i', 4, 'palabras de spam'),

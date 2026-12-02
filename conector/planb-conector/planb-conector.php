@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.58
+ * Version: 1.7.59
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.58');
+define('PLANB_CONECTOR_VERSION', '1.7.59');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -457,6 +457,17 @@ if ($GLOBALS['planb_bots'] = planb_bots_frenados()) {
  * y no pueden conectar por HTTPS («cURL error 60»). Para lo que hace el conector (hablar con el panel y descargar
  * actualizaciones cuando el panel lo pide) se usa la lista actual que va dentro del plugin. El resto de la web no cambia.
  */
+/** La dirección del panel que toca probar primero (para los avisos que no esperan respuesta). */
+function planb_panel_primera()
+{
+    $b = planb_panel_bases();
+    return $b ? $b[0] : rtrim((string)PLANB_PANEL_URL, '/');
+}
+function planb_url_empieza_por_panel($url)
+{
+    foreach (planb_panel_bases() as $b) if (strpos($url, $b) === 0) return true;
+    return false;
+}
 function planb_en_orden_del_panel()
 {
     $ruta = isset($GLOBALS['wp']) && is_object($GLOBALS['wp']) && isset($GLOBALS['wp']->query_vars['rest_route']) ? (string)$GLOBALS['wp']->query_vars['rest_route'] : '';
@@ -465,7 +476,7 @@ function planb_en_orden_del_panel()
 }
 add_filter('http_request_args', function ($args, $url) {
     $ca = dirname(__FILE__) . '/cacert.pem';
-    if (is_file($ca) && (strpos((string)$url, rtrim(PLANB_PANEL_URL, '/')) === 0 || planb_en_orden_del_panel())) $args['sslcertificates'] = $ca;
+    if (is_file($ca) && (planb_url_empieza_por_panel((string)$url) || planb_en_orden_del_panel())) $args['sslcertificates'] = $ca;
     return $args;
 }, 10, 2);
 
@@ -641,6 +652,46 @@ function planb_aleatorio($n)
     if (function_exists('random_bytes')) return bin2hex(random_bytes((int)($n / 2)));
     return bin2hex(openssl_random_pseudo_bytes((int)($n / 2)));
 }
+/*
+ * 1.7.59 (mudanza del panel a suplanb.es): el panel contesta a la vez en panel.suplanb.es y en panel.planb-ecommerce.com.
+ * La web prueba primero la nueva y, si no responde, la otra (y guarda en planb_panel_url la que contestó); y da por buenas las dos direcciones
+ * al comprobar de dónde viene un paquete o quién es el panel. Si la dirección de este plugin no es ninguna de las dos, se queda con la suya.
+ */
+function planb_panel_bases()
+{
+    $act = rtrim((string)PLANB_PANEL_URL, '/');
+    if ($act === '' || strpos($act, '__') === 0) return array();
+    $h = strtolower((string)parse_url($act, PHP_URL_HOST));
+    if ($h !== 'panel.suplanb.es' && $h !== 'panel.planb-ecommerce.com') return array($act);
+    $b = array('https://panel.suplanb.es', 'https://panel.planb-ecommerce.com');
+    return $b; // siempre la nueva primero: si ya contesta, es la que se usa y se guarda en planb_panel_url
+}
+function planb_panel_hosts()
+{
+    $o = array();
+    foreach (planb_panel_bases() as $b) { $h = strtolower((string)parse_url($b, PHP_URL_HOST)); if ($h !== '') $o[] = $h; }
+    return $o;
+}
+/** ¿$url es de alguna de las direcciones del panel? */
+function planb_es_del_panel($url)
+{
+    foreach (planb_panel_bases() as $b) if (planb_misma_base($url, $b)) return true;
+    return false;
+}
+/** POST al panel: prueba cada dirección hasta que una conteste (cualquier respuesta menos error de red, 404 o 5xx) y guarda la buena. */
+function planb_panel_post($ruta, $args)
+{
+    $ultimo = null;
+    foreach (planb_panel_bases() as $base) {
+        $r = wp_remote_post($base . $ruta, $args);
+        if (!is_wp_error($r)) {
+            $c = (int)wp_remote_retrieve_response_code($r);
+            if ($c > 0 && $c < 500 && $c !== 404) { if ((string)get_option('planb_panel_url') !== $base) update_option('planb_panel_url', $base, false); return $r; }
+        }
+        $ultimo = $r;
+    }
+    return $ultimo === null ? new WP_Error('planb_panel', 'Sin dirección del panel') : $ultimo;
+}
 function planb_registrar($origen = '')
 {
     if (strpos(PLANB_PANEL_URL, '__') === 0) return;
@@ -663,7 +714,7 @@ function planb_registrar($origen = '')
     $ant = (string)get_option('planb_secreto_anterior');
     if ($ant !== '' && $ant !== $sec) $cuerpo['firma_anterior'] = hash_hmac('sha256', $base, $ant);
     if ($origen !== '') $cuerpo['origen'] = $origen; // 1.7.13: viene de otra dirección (migración)
-    $r = wp_remote_post(rtrim(PLANB_PANEL_URL, '/') . '/conector.php', array('timeout' => 20, 'body' => $cuerpo));
+    $r = planb_panel_post('/conector.php', array('timeout' => 20, 'body' => $cuerpo));
     $cod = is_wp_error($r) ? 0 : (int)wp_remote_retrieve_response_code($r);
     $ok = $cod === 200;
     update_option('planb_registro', is_wp_error($r) ? 'error: ' . $r->get_error_message() : 'ok ' . $cod . ' ' . date('Y-m-d H:i'), false);
@@ -765,9 +816,9 @@ function planb_wordfence_permitir_panel()
     $ip = isset($_SERVER['REMOTE_ADDR']) ? (string)$_SERVER['REMOTE_ADDR'] : '';
     if ($ip === '' || get_option('planb_wf_ip') === $ip) return;
     if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return;
-    $host = (string)parse_url(PLANB_PANEL_URL, PHP_URL_HOST);
-    if ($host === '' || strpos(PLANB_PANEL_URL, '__') === 0) return;
-    $ips = @gethostbynamel($host);
+    if (strpos(PLANB_PANEL_URL, '__') === 0) return;
+    $ips = array();
+    foreach (planb_panel_hosts() as $host) { $x = @gethostbynamel($host); if ($x) $ips = array_merge($ips, $x); }
     if (!$ips || !in_array($ip, $ips, true)) return;
     try {
         $lista = array_values(array_filter(array_map('trim', preg_split('/[,\s]+/', (string)wfConfig::get('whitelisted', '')))));
@@ -1940,7 +1991,7 @@ function planb_instalar_zip_real(WP_REST_Request $req)
     $slug = (string)$req->get_param('slug');
     $tipo = $req->get_param('tipo') === 'tema' ? 'tema' : 'plugin';
     // Solo se descargan paquetes del propio panel
-    if (!$url || !$slug || strlen($sha) !== 64 || !planb_misma_base($url, PLANB_PANEL_URL)) {
+    if (!$url || !$slug || strlen($sha) !== 64 || !planb_es_del_panel($url)) {
         return new WP_Error('param', 'Paquete no válido', array('status' => 400));
     }
     $antes = null; $archivo = null; $activo = false;
@@ -2537,10 +2588,10 @@ function planb_desactivar_plugin(WP_REST_Request $req)
 function planb_host_del_panel($host)
 {
     // 1.7.21 (auditoría 1.2): solo el host EXACTO del panel (antes valía cualquier subdominio del mismo dominio)
-    $mio = strtolower((string)parse_url(PLANB_PANEL_URL, PHP_URL_HOST));
     $host = strtolower((string)$host);
-    if ($host === '' || $mio === '') return false;
-    return $host === $mio || $host === 'www.' . $mio || 'www.' . $host === $mio;
+    if ($host === '') return false;
+    foreach (planb_panel_hosts() as $mio) if ($host === $mio || $host === 'www.' . $mio || 'www.' . $host === $mio) return true;
+    return false;
 }
 
 
@@ -2793,7 +2844,7 @@ function planb_empujar($rid, $f)
     $t = (string)time();
     $c = array('url' => home_url('/'), 't' => $t, 'rid' => (string)(int)$rid, 'fecha' => (string)$f['fecha'], 'usuario' => $u, 'tipo' => (string)$f['tipo'], 'accion' => $a, 'objeto' => $o);
     $c['firma'] = hash_hmac('sha256', implode('|', array($c['url'], $t, $c['rid'], $c['fecha'], $u, $c['tipo'], $a, $o)), $sec);
-    wp_remote_post(rtrim(PLANB_PANEL_URL, '/') . '/aviso_web.php', array('timeout' => 2, 'blocking' => false, 'body' => $c));
+    wp_remote_post(planb_panel_primera() . '/aviso_web.php', array('timeout' => 2, 'blocking' => false, 'body' => $c));
 }
 
 /*

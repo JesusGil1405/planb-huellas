@@ -774,6 +774,7 @@ function planb_filas_tildes($max, $desde = null, $tope = 0)
     sort($tablas);
     foreach ($tablas as $t) {
         if (preg_match('/(_events|_log|_logs|_audit|_activity|_stats|_visits?|_404|wfhits|wflogs|_sessions|actionscheduler)/i', substr($t, strlen($wpdb->prefix)))) continue;
+        if (strpos(substr($t, strlen($wpdb->prefix)), 'dopbsp_') === 0) continue; // Pinpoint guarda así sus textos a propósito: tocarlos rompe el calendario (1.7.60)
         if (!$pasado && $t !== $desde[0] && strcmp($t, $desde[0]) < 0) continue;
         $pk = null; $txt = array(); $numerica = false;
         foreach ($wpdb->get_results('SHOW COLUMNS FROM `' . esc_sql($t) . '`', ARRAY_A) as $c) {

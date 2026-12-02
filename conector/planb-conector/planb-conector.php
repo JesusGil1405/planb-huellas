@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.59
+ * Version: 1.7.60
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.59');
+define('PLANB_CONECTOR_VERSION', '1.7.60');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -653,6 +653,8 @@ function planb_aleatorio($n)
     return bin2hex(openssl_random_pseudo_bytes((int)($n / 2)));
 }
 /*
+ * 1.7.60: «Arreglar tildes» ya no toca las tablas de Pinpoint (dopbsp_): guardan sus textos con las tildes «rotas» a propósito y
+ * el plugin las decodifica él; al «arreglarlas» el calendario dejaba de cargar los precios (Autocaravanas Naranco, 2/12/2026).
  * 1.7.59 (mudanza del panel a suplanb.es): el panel contesta a la vez en panel.suplanb.es y en panel.planb-ecommerce.com.
  * La web prueba primero la nueva y, si no responde, la otra (y guarda en planb_panel_url la que contestó); y da por buenas las dos direcciones
  * al comprobar de dónde viene un paquete o quién es el panel. Si la dirección de este plugin no es ninguna de las dos, se queda con la suya.

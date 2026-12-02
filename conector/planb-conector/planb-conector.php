@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.60
+ * Version: 1.7.61
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.60');
+define('PLANB_CONECTOR_VERSION', '1.7.61');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -653,6 +653,8 @@ function planb_aleatorio($n)
     return bin2hex(openssl_random_pseudo_bytes((int)($n / 2)));
 }
 /*
+ * 1.7.61: «instalar-en-copia»: instala un plugin de pago (aunque la web real no lo tenga) SOLO dentro de una copia de pruebas, lo activa ahí
+ * y deja un enlace de entrada temporal (2 h) a esa copia. La web real no se toca.
  * 1.7.60: «Arreglar tildes» ya no toca las tablas de Pinpoint (dopbsp_): guardan sus textos con las tildes «rotas» a propósito y
  * el plugin las decodifica él; al «arreglarlas» el calendario dejaba de cargar los precios (Autocaravanas Naranco, 2/12/2026).
  * 1.7.59 (mudanza del panel a suplanb.es): el panel contesta a la vez en panel.suplanb.es y en panel.planb-ecommerce.com.
@@ -839,6 +841,7 @@ add_action('rest_api_init', function () {
         'clonar' => array('POST', 'planb_clonar'),
         'borrar-clon' => array('POST', 'planb_borrar_clon'),
         'instalar-zip' => array('POST', 'planb_instalar_zip'),
+        'instalar-en-copia' => array('POST', 'planb_instalar_en_copia'),
         'licencia' => array('POST', 'planb_licencia'),
         'actualizar-bd' => array('POST', 'planb_actualizar_bd'),
         'php' => array('GET', 'planb_php'),
@@ -883,7 +886,7 @@ add_action('rest_api_init', function () {
         'resumen-retirar' => array('GET', 'planb_resumen_retirar'), // 1.7.48
     );
     // 1.7.37: los trabajos que cambian la web van de uno en uno (si hay otro en marcha, responde 409 «ocupada» y el panel espera)
-    $pesadas = array('punto', 'actualizar', 'restaurar', 'instalar-zip', 'actualizar-bd', 'quitar-plugin', 'quitar-tema', 'desactivar-plugin', 'limpiar', 'deshacer-limpieza', 'optimizar-bd', 'elementor-arreglar', 'oew-arranque', 'borrar-punto', 'mantenimiento');
+    $pesadas = array('punto', 'actualizar', 'restaurar', 'instalar-zip', 'instalar-en-copia', 'actualizar-bd', 'quitar-plugin', 'quitar-tema', 'desactivar-plugin', 'limpiar', 'deshacer-limpieza', 'optimizar-bd', 'elementor-arreglar', 'oew-arranque', 'borrar-punto', 'mantenimiento');
     foreach ($rutas as $r => $d) {
         $cb = $d[1];
         if (in_array($r, $pesadas, true) && function_exists('planb_rs_ocupar')) {
@@ -1977,6 +1980,79 @@ function planb_quitar_tema(WP_REST_Request $req)
 }
 
 /* ───────────── Plugin de pago: sustituir los archivos por la versión que da el panel ───────────── */
+/*
+ * 1.7.61: instala un plugin de pago en una COPIA DE PRUEBAS (carpeta planb-clon-*, prefijo pbc*), nunca en la web real.
+ * Mismas comprobaciones que «instalar-zip» (paquete del panel, huella, una sola carpeta con el nombre del plugin).
+ */
+function planb_instalar_en_copia(WP_REST_Request $req)
+{
+    planb_silencio_empezar();
+    $r = planb_instalar_en_copia_real($req);
+    planb_silencio_terminar();
+    return $r;
+}
+function planb_instalar_en_copia_real(WP_REST_Request $req)
+{
+    global $wpdb;
+    planb_cargar_admin();
+    $slug = (string)$req->get_param('slug');
+    $url = esc_url_raw((string)$req->get_param('url'));
+    $sha = strtolower((string)$req->get_param('sha256'));
+    $carpeta = preg_replace('/[^a-z0-9-]/', '', (string)$req->get_param('carpeta'));
+    $prefijo = preg_replace('/[^a-z0-9_]/', '', (string)$req->get_param('prefijo'));
+    $reemplaza = (string)$req->get_param('reemplaza');
+    if (!planb_slug_ok($slug) || $slug === 'planb-conector' || ($reemplaza !== '' && !planb_slug_ok($reemplaza)) || strpos($carpeta, 'planb-clon') !== 0 || strpos($prefijo, 'pbc') !== 0 || strlen($sha) !== 64 || !$url || !planb_es_del_panel($url)) {
+        return new WP_Error('param', 'Datos no válidos', array('status' => 400));
+    }
+    $raiz = rtrim(ABSPATH, '/');
+    $destino = is_dir($raiz . '/' . $carpeta) ? $raiz . '/' . $carpeta : dirname($raiz) . '/' . $carpeta;
+    $plugins = $destino . '/wp-content/plugins';
+    if (!is_dir($plugins)) return new WP_Error('sin_copia', 'No existe esa copia de pruebas', array('status' => 404));
+    if (!(int)$wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=%s', $prefijo . 'options'))) return new WP_Error('sin_copia', 'La copia no tiene su base de datos', array('status' => 404));
+    $tmp = download_url($url, 300);
+    if (is_wp_error($tmp)) return new WP_Error('descarga', 'No se pudo descargar: ' . $tmp->get_error_message(), array('status' => 502));
+    if (!hash_equals($sha, hash_file('sha256', $tmp))) { @unlink($tmp); return new WP_Error('hash', 'El archivo descargado no coincide', array('status' => 409)); }
+    $carpetas = planb_zip_carpetas($tmp);
+    if ($carpetas === null || count($carpetas) !== 1 || $carpetas[0] !== $slug) { @unlink($tmp); return new WP_Error('paquete', 'Paquete no instalado: su carpeta no es la de ' . $slug, array('status' => 409)); }
+    $h = planb_huellas();
+    $enLista = $h && isset($h['plugins'][$sha]);
+    if (!$enLista && $h) { $h = planb_huellas(true); $enLista = $h && isset($h['plugins'][$sha]); }
+    if (!$enLista && $h && !empty($h['politica']['solo_lista_plugins'])) { @unlink($tmp); return new WP_Error('huella', 'Paquete no instalado: no está en la lista pública de huellas', array('status' => 409)); }
+    planb_borrar_arbol($plugins . '/' . $slug);
+    $u = unzip_file($tmp, $plugins);
+    @unlink($tmp);
+    if (is_wp_error($u)) return new WP_Error('instalar', 'No se pudo descomprimir: ' . $u->get_error_message(), array('status' => 500));
+    // Archivo principal: el que lleva «Plugin Name:» en su cabecera
+    $principal = '';
+    foreach ((array)glob($plugins . '/' . $slug . '/*.php') as $f) {
+        $cab = (string)@file_get_contents($f, false, null, 0, 4096);
+        if (preg_match('/^[ \t\/*#@]*Plugin Name:/mi', $cab)) { $principal = $slug . '/' . basename($f); break; }
+    }
+    if ($principal === '') return new WP_Error('instalar', 'El paquete no trae un plugin de WordPress', array('status' => 409));
+    // Se activa en la copia (su tabla de opciones), quitando antes el plugin al que sustituye
+    $v = $wpdb->get_var("SELECT option_value FROM `" . $prefijo . "options` WHERE option_name='active_plugins'");
+    $lista = version_compare(PHP_VERSION, '7.0', '>=') ? @unserialize((string)$v, array('allowed_classes' => false)) : @unserialize((string)$v); // nosemgrep: unserialize-de-fuera — es el ajuste de la propia copia (base de datos de esta web), no un dato de fuera
+    if (!is_array($lista)) $lista = array();
+    $nueva = array();
+    foreach ($lista as $a) {
+        if ($reemplaza !== '' && strpos((string)$a, $reemplaza . '/') === 0) continue;
+        if ((string)$a === $principal) continue;
+        $nueva[] = $a;
+    }
+    $nueva[] = $principal;
+    $wpdb->query($wpdb->prepare("UPDATE `" . $prefijo . "options` SET option_value=%s WHERE option_name='active_plugins'", serialize(array_values($nueva))));
+    // Entrada temporal (2 horas) a la copia: solo existe dentro de la copia y se va con ella
+    $tok = planb_aleatorio(32);
+    $mu = $destino . '/wp-content/mu-plugins';
+    wp_mkdir_p($mu);
+    $codigo = "<?php\n// Entrada temporal a esta copia de pruebas (Panel Plan B). Caduca sola.\n"
+        . "if (isset(\$_GET['planb_entrar']) && time() < " . (time() + 7200) . " && hash_equals('" . $tok . "', (string)\$_GET['planb_entrar'])) {\n"
+        . "  add_action('init', function () { \$u = get_users(array('role' => 'administrator', 'number' => 1, 'orderby' => 'ID')); if (\$u) { wp_set_current_user(\$u[0]->ID); wp_set_auth_cookie(\$u[0]->ID); wp_safe_redirect(admin_url()); exit; } });\n}\n";
+    file_put_contents($mu . '/planb-entrar.php', $codigo);
+    @chmod($mu . '/planb-entrar.php', 0644);
+    return array('plugin' => $principal, 'entrar' => $tok, 'activado' => true);
+}
+
 function planb_instalar_zip(WP_REST_Request $req)
 {
     planb_silencio_empezar();

@@ -130,6 +130,9 @@ function planb_analizar_archivo($ruta, $enUploads)
         if (in_array($ext, array('ico', 'png', 'jpg', 'gif', 'txt', 'svg'), true) && strpos($txt, '<?php') !== false) return array(10, array('código PHP escondido en un archivo ' . $ext), planb_muestra($txt, strpos($txt, '<?php'), 160));
         if ($ext !== 'js') return null;
     }
+    // 1.7.58: los archivos de datos de Wordfence (wp-content/wflogs/*.php) empiezan con un exit() y después llevan datos
+    // codificados: parecen ofuscados pero no son código. Solo se saltan si después de esa cabecera no vuelve a abrirse PHP.
+    if ($esPhp && preg_match('#/wp-content/wflogs/[^/]+\.php$#', str_replace('\\', '/', $ruta)) && preg_match('/^<\?php\s+exit\s*\(\s*\)\s*;?\s*\?>/', $txt, $mw) && strpos(substr($txt, strlen($mw[0])), '<?') === false) return null;
     // Archivos propios de plugins de seguridad conocidos guardados en uploads (reglas del cortafuegos de All In One WP Security)
     if ($esPhp && $enUploads && preg_match('#/uploads/aios/#', str_replace('\\', '/', $ruta)) && strpos($txt, 'aiowps') !== false) return null;
     // En PHP se analiza el código sin comentarios (un ejemplo comentado no es código que se ejecute)
@@ -308,6 +311,8 @@ function planb_escanear(WP_REST_Request $req)
         if (!$por && time() - $inicio > 29) { $out['avisos'][] = 'No ha dado tiempo a revisar toda la base de datos.'; break; }
         // Registros de visitas, ataques y estadísticas: solo guardan lo que se ha visitado, no es lo que se ve en la web
         if (preg_match('/(_events|_log|_logs|logs?_|_audit|_activity|_stats|_visits?|_404|redirection_|wfhits|wflogs|wfblock|_sessions|actionscheduler)/i', substr($t, strlen($wpdb->prefix)))) continue;
+        // 1.7.58: tablas de Wordfence (listas de dominios, ajustes): llevan «casino», «vodka»… como datos y no son spam
+        if (preg_match('/^wf[a-z_]+$/i', substr($t, strlen($wpdb->prefix)))) continue;
         // 1.7.28: pedidos de la tienda (direcciones y nombres de clientes: «Casino Conde Luna» es un sitio de verdad) y
         // avisos internos de plugins (AIOSEO guarda texto codificado): no son lo que se ve en la web y daban falsos avisos
         if (preg_match('/(wc_orders|wc_order_|woocommerce_order_|aioseo_notifications|wc_customer_lookup|wc_admin_notes|wpml_mails|mail_logging|wp_mail_log|email_log|post_smtp_logs|wpmailsmtp_)/i', substr($t, strlen($wpdb->prefix)))) continue;

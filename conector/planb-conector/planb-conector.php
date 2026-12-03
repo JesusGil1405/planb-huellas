@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.62
+ * Version: 1.7.63
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.62');
+define('PLANB_CONECTOR_VERSION', '1.7.63');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -25,10 +25,23 @@ if (!defined('PLANB_RESTAURAR_LIB')) define('PLANB_RESTAURAR_LIB', 1);
 if (is_file(dirname(__FILE__) . '/restaurar.php')) require_once dirname(__FILE__) . '/restaurar.php';
 // 1.7.62: se apunta el último error grave de PHP (mensaje, archivo, línea y página) aunque el registro de PHP de la web no se
 // pueda leer, para saber qué plugin o tema rompe una parte de la web (p. ej. el escritorio de puertofish.es). Solo lo lee el panel.
+// 1.7.63: WordPress pinta su «error crítico» y corta antes de que se ejecute lo nuestro; por eso se apunta también desde su
+// propio aviso (filtro wp_php_error_message, que recibe el error), y lo de al cerrar queda para cuando WordPress no lo coge.
 register_shutdown_function('planb_guardar_fatal');
+add_filter('wp_php_error_message', 'planb_guardar_fatal_aviso', 1, 2);
+function planb_guardar_fatal_aviso($mensaje, $error)
+{
+    if (is_array($error)) planb_guardar_fatal_de($error);
+    return $mensaje;
+}
 function planb_guardar_fatal()
 {
-    $e = error_get_last();
+    planb_guardar_fatal_de(error_get_last());
+}
+function planb_guardar_fatal_de($e)
+{
+    static $hecho = false;
+    if ($hecho) return;
     if (!$e || !in_array((int)$e['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_RECOVERABLE_ERROR), true)) return;
     if (!function_exists('get_option') || !function_exists('update_option')) return;
     $f = str_replace(ABSPATH, '', (string)$e['file']);
@@ -36,6 +49,7 @@ function planb_guardar_fatal()
     $lista = get_option('planb_fatales');
     if (!is_array($lista)) $lista = array();
     array_unshift($lista, array('t' => time(), 'msg' => substr((string)$e['message'], 0, 500), 'archivo' => substr($f, 0, 200), 'linea' => (int)$e['line'], 'pagina' => substr($u, 0, 200)));
+    $hecho = true;
     @update_option('planb_fatales', array_slice($lista, 0, 5), false);
 }
 // Tras una limpieza: los errores de PHP no se enseñan al público (este plugin carga antes que el resto)

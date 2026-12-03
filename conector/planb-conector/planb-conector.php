@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.64
+ * Version: 1.7.65
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.64');
+define('PLANB_CONECTOR_VERSION', '1.7.65');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -2133,7 +2133,9 @@ function planb_instalar_zip_real(WP_REST_Request $req)
         $antes = $t->get('Version'); $activo = (get_stylesheet() === $slug || get_template() === $slug);
     } else {
         foreach (get_plugins() as $f => $p) if (strpos($f, $slug . '/') === 0) { $antes = $p['Version']; $archivo = $f; $activo = is_plugin_active($f); }
-        if (!$archivo) return new WP_Error('no_instalado', 'Esta web no tiene el plugin', array('status' => 409));
+        // 1.7.65: con «nuevo» se instala aunque la web no lo tenga (p. ej. PRO Elements para rehacer un slider con Elementor)
+        $nuevo = (string)$req->get_param('nuevo') === '1';
+        if (!$archivo && !$nuevo) return new WP_Error('no_instalado', 'Esta web no tiene el plugin', array('status' => 409));
     }
     $tmp = download_url($url, 300);
     if (is_wp_error($tmp)) return new WP_Error('descarga', 'No se pudo descargar: ' . $tmp->get_error_message(), array('status' => 502));
@@ -2182,9 +2184,13 @@ function planb_instalar_zip_real(WP_REST_Request $req)
         $despues = wp_get_theme($slug)->get('Version');
     } else {
         wp_clean_plugins_cache(true);
-        if ($activo && !is_plugin_active($archivo)) activate_plugin($archivo, '', false, true);
+        if (!$archivo) {
+            foreach (get_plugins() as $f => $p) if (strpos($f, $slug . '/') === 0) $archivo = $f;
+            if ($archivo && (string)$req->get_param('activar') === '1') { $ra = activate_plugin($archivo, '', false, false); $activo = !is_wp_error($ra); }
+        }
+        if ($activo && $archivo && !is_plugin_active($archivo)) activate_plugin($archivo, '', false, true);
         foreach (get_plugins() as $f => $p) if ($f === $archivo) $despues = $p['Version'];
-        $activo = $activo ? is_plugin_active($archivo) : false;
+        $activo = ($activo && $archivo) ? is_plugin_active($archivo) : false;
     }
     if ($slug === 'planb-conector') delete_option('planb_huella_propia');
     return array('antes' => $antes, 'despues' => $despues, 'activo' => $activo, 'fuera_de_lista' => $fueraLista);

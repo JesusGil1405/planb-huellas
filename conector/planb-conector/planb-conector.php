@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.61
+ * Version: 1.7.62
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.61');
+define('PLANB_CONECTOR_VERSION', '1.7.62');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -23,6 +23,21 @@ if (is_file(dirname(__FILE__) . '/limpieza.php')) require_once dirname(__FILE__)
 // 1.7.37: restauración segura y candado de trabajos (compartido con rescate.php)
 if (!defined('PLANB_RESTAURAR_LIB')) define('PLANB_RESTAURAR_LIB', 1);
 if (is_file(dirname(__FILE__) . '/restaurar.php')) require_once dirname(__FILE__) . '/restaurar.php';
+// 1.7.62: se apunta el último error grave de PHP (mensaje, archivo, línea y página) aunque el registro de PHP de la web no se
+// pueda leer, para saber qué plugin o tema rompe una parte de la web (p. ej. el escritorio de puertofish.es). Solo lo lee el panel.
+register_shutdown_function('planb_guardar_fatal');
+function planb_guardar_fatal()
+{
+    $e = error_get_last();
+    if (!$e || !in_array((int)$e['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_RECOVERABLE_ERROR), true)) return;
+    if (!function_exists('get_option') || !function_exists('update_option')) return;
+    $f = str_replace(ABSPATH, '', (string)$e['file']);
+    $u = isset($_SERVER['REQUEST_URI']) ? (string)strtok((string)$_SERVER['REQUEST_URI'], '?') : '';
+    $lista = get_option('planb_fatales');
+    if (!is_array($lista)) $lista = array();
+    array_unshift($lista, array('t' => time(), 'msg' => substr((string)$e['message'], 0, 500), 'archivo' => substr($f, 0, 200), 'linea' => (int)$e['line'], 'pagina' => substr($u, 0, 200)));
+    @update_option('planb_fatales', array_slice($lista, 0, 5), false);
+}
 // Tras una limpieza: los errores de PHP no se enseñan al público (este plugin carga antes que el resto)
 if (get_option('planb_ocultar_errores')) { @ini_set('display_errors', '0'); }
 // Tras una limpieza: nadie puede publicar a distancia (XML-RPC ni contraseñas de aplicación). El panel usa su propia vía firmada.
@@ -2398,7 +2413,8 @@ function planb_borrar_clon(WP_REST_Request $req)
 /* ───────────── PHP: consulta ligera (el panel la usa cada 5 minutos para ver si alguien cambió el PHP en Plesk) ───────────── */
 function planb_php(WP_REST_Request $req)
 {
-    return array('php' => PHP_VERSION, 'wp' => $GLOBALS['wp_version'], 'fatales' => planb_errores_recientes(20));
+    $ult = get_option('planb_fatales');
+    return array('php' => PHP_VERSION, 'wp' => $GLOBALS['wp_version'], 'fatales' => planb_errores_recientes(20), 'ultimos_fatales' => is_array($ult) ? $ult : array());
 }
 
 /** Errores graves de PHP en el registro de la web en los últimos $min minutos (si el registro se puede leer). */

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.63
+ * Version: 1.7.64
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.63');
+define('PLANB_CONECTOR_VERSION', '1.7.64');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -871,6 +871,7 @@ add_action('rest_api_init', function () {
         'borrar-clon' => array('POST', 'planb_borrar_clon'),
         'instalar-zip' => array('POST', 'planb_instalar_zip'),
         'instalar-en-copia' => array('POST', 'planb_instalar_en_copia'),
+        'entrar-copia' => array('POST', 'planb_entrar_copia'),
         'licencia' => array('POST', 'planb_licencia'),
         'actualizar-bd' => array('POST', 'planb_actualizar_bd'),
         'php' => array('GET', 'planb_php'),
@@ -2071,6 +2072,13 @@ function planb_instalar_en_copia_real(WP_REST_Request $req)
     $nueva[] = $principal;
     $wpdb->query($wpdb->prepare("UPDATE `" . $prefijo . "options` SET option_value=%s WHERE option_name='active_plugins'", serialize(array_values($nueva))));
     // Entrada temporal (2 horas) a la copia: solo existe dentro de la copia y se va con ella
+    $tok = planb_copia_poner_entrada($destino);
+    return array('plugin' => $principal, 'entrar' => $tok, 'activado' => true);
+}
+
+/** Deja en la copia de pruebas una entrada de administrador de 2 horas (mu-plugin dentro de la copia). Devuelve la llave. */
+function planb_copia_poner_entrada($destino)
+{
     $tok = planb_aleatorio(32);
     $mu = $destino . '/wp-content/mu-plugins';
     wp_mkdir_p($mu);
@@ -2079,7 +2087,24 @@ function planb_instalar_en_copia_real(WP_REST_Request $req)
         . "  add_action('init', function () { \$u = get_users(array('role' => 'administrator', 'number' => 1, 'orderby' => 'ID')); if (\$u) { wp_set_current_user(\$u[0]->ID); wp_set_auth_cookie(\$u[0]->ID); wp_safe_redirect(admin_url()); exit; } });\n}\n";
     file_put_contents($mu . '/planb-entrar.php', $codigo);
     @chmod($mu . '/planb-entrar.php', 0644);
-    return array('plugin' => $principal, 'entrar' => $tok, 'activado' => true);
+    return $tok;
+}
+
+/*
+ * 1.7.64: entrar en la COPIA DE PRUEBAS como administrador durante 2 horas, sin instalar nada (Jesús, 3/12/2026: rehacer los
+ * sliders con Elementor en la copia antes de tocar la web real). Solo carpetas planb-clon* con su base de datos pbc*.
+ */
+function planb_entrar_copia(WP_REST_Request $req)
+{
+    global $wpdb;
+    $carpeta = preg_replace('/[^a-z0-9-]/', '', (string)$req->get_param('carpeta'));
+    $prefijo = preg_replace('/[^a-z0-9_]/', '', (string)$req->get_param('prefijo'));
+    if (strpos($carpeta, 'planb-clon') !== 0 || strpos($prefijo, 'pbc') !== 0) return new WP_Error('param', 'Datos no válidos', array('status' => 400));
+    $raiz = rtrim(ABSPATH, '/');
+    $destino = is_dir($raiz . '/' . $carpeta) ? $raiz . '/' . $carpeta : dirname($raiz) . '/' . $carpeta;
+    if (!is_dir($destino . '/wp-content')) return new WP_Error('sin_copia', 'No existe esa copia de pruebas', array('status' => 404));
+    if (!(int)$wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=%s', $prefijo . 'options'))) return new WP_Error('sin_copia', 'La copia no tiene su base de datos', array('status' => 404));
+    return array('entrar' => planb_copia_poner_entrada($destino));
 }
 
 function planb_instalar_zip(WP_REST_Request $req)

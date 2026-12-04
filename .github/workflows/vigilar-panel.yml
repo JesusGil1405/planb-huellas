@@ -23,7 +23,7 @@ jobs:
         run: |
           ACTIVO=$(php -r '$c=json_decode(file_get_contents("huellas-config.json"),true); echo !empty($c["vigilar_panel"]) ? "1" : "0";')
           if [ "$ACTIVO" != "1" ]; then echo "Vigilancia apagada en huellas-config.json"; echo "estado=apagado" >> "$GITHUB_OUTPUT"; exit 0; fi
-          URL=$(php -r '$c=json_decode(file_get_contents("huellas-config.json"),true); echo rtrim($c["panel_url"],"/")."/salud.php";')
+          URL=$(php -r '$c=json_decode(file_get_contents("huellas-config.json"),true); echo rtrim($c["vigilar_url"] ?? $c["panel_url"],"/")."/salud.php";')
           for i in 1 2 3; do
             R=$(curl -s -m 30 -w ' HTTP %{http_code}' "$URL" || echo "sin respuesta")
             echo "Intento $i: $R"

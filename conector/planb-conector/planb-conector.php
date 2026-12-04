@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.66
+ * Version: 1.7.67
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.66');
+define('PLANB_CONECTOR_VERSION', '1.7.67');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -3109,7 +3109,7 @@ function planb_trampa_registro_ruta(WP_REST_Request $req)
 {
     $on = (string)$req->get_param('activo') === '1';
     update_option('planb_trampa_registro', $on ? '1' : '0', false);
-    planb_apuntar('seguridad', $on ? 'Trampa para robots en el registro activada' : 'Trampa para robots en el registro quitada', '');
+    planb_apuntar('seguridad', $on ? 'Trampa para robots activada (registro, comentarios y formularios)' : 'Trampa para robots quitada', '');
     return array('activa' => $on, 'frenados' => (int)get_option('planb_trampa_frenados', 0));
 }
 function planb_trampa_campo()
@@ -3121,13 +3121,80 @@ function planb_trampa_cazado()
 {
     return isset($_POST['pb_ct_nombre2']) && trim((string)$_POST['pb_ct_nombre2']) !== '';
 }
-function planb_trampa_apuntar()
+function planb_trampa_apuntar($que = 'Registro')
 {
     update_option('planb_trampa_frenados', (int)get_option('planb_trampa_frenados', 0) + 1, false);
+    // 1.7.67: con una oleada de spam serían cientos de líneas; en el historial, como mucho una cada 15 minutos por tipo
+    // (el contador de frenados sí suma todos)
+    $k = 'planb_trampa_aviso_' . substr(md5($que), 0, 8);
+    if (get_transient($k)) return;
+    set_transient($k, 1, 15 * MINUTE_IN_SECONDS);
     $ip = isset($_SERVER['REMOTE_ADDR']) ? preg_replace('/\.\d+$/', '.x', (string)$_SERVER['REMOTE_ADDR']) : '';
-    planb_apuntar('seguridad', 'Registro de robot frenado', $ip);
+    planb_apuntar('seguridad', $que . ' de robot frenado', $ip);
 }
+
+/*
+ * 1.7.67 · TRAMPA TAMBIÉN EN COMENTARIOS Y FORMULARIOS DE CONTACTO (Jesús, 4/12/2026: spam de formularios y comentarios
+ * en larpa.es). Los robots de spam no abren la página: mandan los datos directamente a la dirección del formulario,
+ * imitando incluso las casillas trampa y el tiempo mínimo que ya traen plugins como Gutenverse Form.
+ * Por eso la prueba es otra: la página pone una marca (galleta) en el navegador solo cuando una persona la toca de verdad
+ * (mueve el ratón, toca la pantalla, escribe, baja). Sin esa marca, el comentario o el formulario se rechaza.
+ * La galleta es técnica (de seguridad, no identifica a nadie ni sigue nada): no necesita consentimiento.
+ * Cubre: comentarios de WordPress (y valoraciones de WooCommerce), Gutenverse Form y Contact Form 7.
+ */
+function planb_humano_galleta()
+{
+    $s = hash_hmac('sha256', 'planb-humano|' . home_url('/'), wp_salt('auth'));
+    return array('pbh_' . substr($s, 0, 10), substr($s, 10, 20));
+}
+function planb_es_humano()
+{
+    $g = planb_humano_galleta();
+    return isset($_COOKIE[$g[0]]) && is_string($_COOKIE[$g[0]]) && hash_equals($g[1], $_COOKIE[$g[0]]);
+}
+function planb_humano_script()
+{
+    if (is_admin()) return;
+    $g = planb_humano_galleta();
+    // Solo eventos reales del navegador (isTrusted): un script que los simule no cuenta. Las etiquetas data- evitan que
+    // los plugins de optimización lo retrasen o lo junten con otros.
+    echo '<script data-no-optimize="1" data-cfasync="false" data-no-defer="1" data-no-minify="1">(function(){var n=' . wp_json_encode($g[0]) . ',v=' . wp_json_encode($g[1])
+        . ',d=document,w=window,ev=["pointerdown","keydown","touchstart","mousemove","scroll","focusin"],h=0,i;'
+        . 'if((" "+d.cookie).indexOf(" "+n+"="+v)>-1)return;'
+        . 'function m(e){if(h||(e&&e.isTrusted===false))return;h=1;d.cookie=n+"="+v+";path=/;max-age=2592000;SameSite=Lax"+(location.protocol==="https:"?";Secure":"");for(i=0;i<ev.length;i++)w.removeEventListener(ev[i],m,true)}'
+        . 'for(i=0;i<ev.length;i++)w.addEventListener(ev[i],m,{capture:true,passive:true})})();</script>' . "\n";
+}
+
 if (get_option('planb_trampa_registro') === '1') {
+    add_action('wp_footer', 'planb_humano_script', 99);
+    // Comentarios: casilla invisible y, además, la marca de persona. Los usuarios con sesión y los pingbacks no se tocan.
+    add_action('comment_form_after_fields', 'planb_trampa_campo');
+    add_filter('preprocess_comment', function ($c) {
+        if (is_user_logged_in() || (defined('DOING_CRON') && DOING_CRON) || (defined('WP_CLI') && WP_CLI)) return $c;
+        $tipo = isset($c['comment_type']) ? (string)$c['comment_type'] : '';
+        if ($tipo === 'pingback' || $tipo === 'trackback') return $c;
+        if (!isset($_SERVER['REQUEST_METHOD']) || $_SERVER['REQUEST_METHOD'] !== 'POST') return $c;
+        if (planb_trampa_cazado() || !planb_es_humano()) {
+            planb_trampa_apuntar('Comentario');
+            wp_die('No se ha podido enviar el comentario. Si eres una persona, vuelve a la página, recórrela un momento y envíalo otra vez.', 'Comentario no enviado', array('response' => 403, 'back_link' => true));
+        }
+        return $c;
+    }, 1, 1);
+    // Gutenverse Form: envía por la API de WordPress (gutenverse-form-client/v1/form/submit, igual en la 3.0 y la 3.2)
+    add_filter('rest_pre_dispatch', function ($res, $srv, $req) {
+        if ($res !== null || !is_object($req) || !method_exists($req, 'get_route')) return $res;
+        if (!preg_match('#^/gutenverse-form-client/v\d+/form/submit/?$#', (string)$req->get_route())) return $res;
+        if (planb_es_humano()) return $res;
+        planb_trampa_apuntar('Formulario de contacto (Gutenverse)');
+        return new WP_REST_Response(array('status' => 'failed', 'message' => 'No se ha podido enviar. Si eres una persona, recarga la página y vuelve a intentarlo.'), 400);
+    }, 10, 3);
+    // Contact Form 7: lo marca como spam (CF7 no lo envía ni lo guarda y enseña su aviso de error)
+    add_filter('wpcf7_spam', function ($spam) {
+        if ($spam || planb_es_humano()) return $spam;
+        planb_trampa_apuntar('Formulario de contacto (Contact Form 7)');
+        return true;
+    }, 9, 1);
+
     add_action('woocommerce_register_form', 'planb_trampa_campo');
     add_action('register_form', 'planb_trampa_campo');
     add_filter('woocommerce_process_registration_errors', function ($err) {

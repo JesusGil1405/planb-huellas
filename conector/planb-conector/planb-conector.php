@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.65
+ * Version: 1.7.66
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.65');
+define('PLANB_CONECTOR_VERSION', '1.7.66');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -872,6 +872,7 @@ add_action('rest_api_init', function () {
         'instalar-zip' => array('POST', 'planb_instalar_zip'),
         'instalar-en-copia' => array('POST', 'planb_instalar_en_copia'),
         'entrar-copia' => array('POST', 'planb_entrar_copia'),
+        'arreglar-enlaces' => array('POST', 'planb_arreglar_enlaces'), // 1.7.66
         'licencia' => array('POST', 'planb_licencia'),
         'actualizar-bd' => array('POST', 'planb_actualizar_bd'),
         'php' => array('GET', 'planb_php'),
@@ -916,7 +917,7 @@ add_action('rest_api_init', function () {
         'resumen-retirar' => array('GET', 'planb_resumen_retirar'), // 1.7.48
     );
     // 1.7.37: los trabajos que cambian la web van de uno en uno (si hay otro en marcha, responde 409 «ocupada» y el panel espera)
-    $pesadas = array('punto', 'actualizar', 'restaurar', 'instalar-zip', 'instalar-en-copia', 'actualizar-bd', 'quitar-plugin', 'quitar-tema', 'desactivar-plugin', 'limpiar', 'deshacer-limpieza', 'optimizar-bd', 'elementor-arreglar', 'oew-arranque', 'borrar-punto', 'mantenimiento');
+    $pesadas = array('punto', 'actualizar', 'restaurar', 'instalar-zip', 'instalar-en-copia', 'actualizar-bd', 'quitar-plugin', 'quitar-tema', 'desactivar-plugin', 'limpiar', 'deshacer-limpieza', 'optimizar-bd', 'elementor-arreglar', 'oew-arranque', 'borrar-punto', 'mantenimiento', 'arreglar-enlaces');
     foreach ($rutas as $r => $d) {
         $cb = $d[1];
         if (in_array($r, $pesadas, true) && function_exists('planb_rs_ocupar')) {
@@ -2105,6 +2106,118 @@ function planb_entrar_copia(WP_REST_Request $req)
     if (!is_dir($destino . '/wp-content')) return new WP_Error('sin_copia', 'No existe esa copia de pruebas', array('status' => 404));
     if (!(int)$wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=%s', $prefijo . 'options'))) return new WP_Error('sin_copia', 'La copia no tiene su base de datos', array('status' => 404));
     return array('entrar' => planb_copia_poner_entrada($destino));
+}
+
+/*
+ * 1.7.66: ARREGLAR ENLACES ROTOS de la propia web (Jesús, 4/12/2026: «que tenga un botón y el panel sepa arreglarlos»).
+ * El panel manda pares {de, a}: «de» es un enlace roto de esta misma web; «a» es la página que lo sustituye, o vacío para
+ * quitar el enlace y dejar el texto. Se cambia solo donde el enlace coincide EXACTAMENTE (contenido de entradas y páginas,
+ * datos de Elementor y menús). Antes de tocar nada se guarda lo anterior en la opción planb_enlaces_copia (no se carga sola).
+ */
+function planb_enlaces_host($u)
+{
+    $h = strtolower((string)parse_url($u, PHP_URL_HOST));
+    return preg_replace('/^www\./', '', $h);
+}
+
+function planb_enlaces_variantes($de)
+{
+    $p = parse_url($de);
+    $ruta = (isset($p['path']) ? $p['path'] : '/') . (isset($p['query']) ? '?' . $p['query'] : '');
+    $h = planb_enlaces_host($de);
+    $v = array();
+    foreach (array('https://', 'http://') as $esq) foreach (array($h, 'www.' . $h) as $hh) $v[] = $esq . $hh . $ruta;
+    if ($ruta !== '/' && $ruta !== '') $v[] = $ruta;
+    return array_values(array_unique($v));
+}
+
+/** Cambia (o quita) el enlace en un trozo de HTML. Devuelve el HTML y cuántos cambió. */
+function planb_enlaces_en_html($html, $vars, $a, &$n)
+{
+    foreach ($vars as $v) {
+        $q = preg_quote($v, '#');
+        if ($a === '') {
+            $html = preg_replace_callback('#<a\b(?=[^>]*\bhref\s*=\s*(["\'])' . $q . '\1)[^>]*>(.*?)</a>#is', function ($m) use (&$n) { $n++; return $m[2]; }, $html);
+        } else {
+            $html = preg_replace_callback('#(\bhref\s*=\s*)(["\'])' . $q . '\2#i', function ($m) use (&$n, $a) { $n++; return $m[1] . $m[2] . esc_url($a) . $m[2]; }, $html);
+        }
+    }
+    return $html;
+}
+
+/** Recorre los datos de Elementor: un valor que es justo el enlace se cambia (o se vacía); el HTML de dentro, como arriba. */
+function planb_enlaces_en_datos(&$d, $vars, $a, &$n)
+{
+    if (is_array($d)) { foreach ($d as $k => &$x) planb_enlaces_en_datos($x, $vars, $a, $n); unset($x); return; }
+    if (!is_string($d) || $d === '') return;
+    if (in_array($d, $vars, true)) { $d = $a; $n++; return; }
+    if (stripos($d, 'href') !== false) $d = planb_enlaces_en_html($d, $vars, $a, $n);
+}
+
+function planb_arreglar_enlaces(WP_REST_Request $req)
+{
+    global $wpdb;
+    $cambios = $req->get_param('cambios');
+    if (!is_array($cambios) || !$cambios || count($cambios) > 200) return new WP_Error('param', 'Lista de enlaces no válida', array('status' => 400));
+    $mio = planb_enlaces_host(home_url('/'));
+    $copia = array();
+    $res = array();
+    $tocadas = array();
+    foreach ($cambios as $c) {
+        $de = is_array($c) && isset($c['de']) ? trim((string)$c['de']) : '';
+        $a = is_array($c) && isset($c['a']) ? trim((string)$c['a']) : '';
+        if (!preg_match('#^https?://#i', $de) || planb_enlaces_host($de) !== $mio) { $res[] = array('de' => $de, 'error' => 'no es de esta web'); continue; }
+        if ($a !== '' && (!preg_match('#^https?://#i', $a) || planb_enlaces_host($a) !== $mio)) { $res[] = array('de' => $de, 'error' => 'el destino no es de esta web'); continue; }
+        $vars = planb_enlaces_variantes($de);
+        $ruta = (string)parse_url($de, PHP_URL_PATH);
+        $trozo = basename(rtrim($ruta, '/'));
+        if (strlen($trozo) < 3) $trozo = $ruta;
+        if (strlen($trozo) < 3) { $res[] = array('de' => $de, 'error' => 'enlace demasiado corto para buscarlo'); continue; }
+        $like = '%' . $wpdb->esc_like($trozo) . '%';
+        $ids = $wpdb->get_col($wpdb->prepare("SELECT ID FROM {$wpdb->posts} WHERE post_type NOT IN ('revision','attachment') AND post_status NOT IN ('trash','auto-draft','inherit') AND post_content LIKE %s
+            UNION SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key='_elementor_data' AND meta_value LIKE %s LIMIT 500", $like, $like));
+        $n = 0; $donde = array();
+        foreach ($ids as $id) {
+            $id = (int)$id; $antes = $n;
+            $post = get_post($id);
+            if (!$post) continue;
+            $html = planb_enlaces_en_html($post->post_content, $vars, $a, $n);
+            if ($html !== $post->post_content) {
+                if (!isset($copia[$id . '|c'])) $copia[$id . '|c'] = $post->post_content;
+                $wpdb->update($wpdb->posts, array('post_content' => $html), array('ID' => $id));
+                clean_post_cache($id);
+            }
+            $raw = get_post_meta($id, '_elementor_data', true);
+            if (is_string($raw) && $raw !== '') {
+                $datos = json_decode($raw, true);
+                if (is_array($datos)) {
+                    $m = $n;
+                    planb_enlaces_en_datos($datos, $vars, $a, $n);
+                    if ($n > $m) {
+                        if (!isset($copia[$id . '|e'])) $copia[$id . '|e'] = $raw;
+                        update_post_meta($id, '_elementor_data', wp_slash(wp_json_encode($datos)));
+                        delete_post_meta($id, '_elementor_element_cache');
+                    }
+                }
+            }
+            if ($n > $antes) { $donde[] = $id; $tocadas[$id] = 1; }
+        }
+        // Menús: solo se cambia la dirección (quitar un elemento del menú lo decide una persona)
+        $menu = 0;
+        if ($a !== '') foreach ($vars as $v) {
+            foreach ($wpdb->get_col($wpdb->prepare("SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key='_menu_item_url' AND meta_value=%s", $v)) as $mid) {
+                if (!isset($copia[$mid . '|m'])) $copia[$mid . '|m'] = $v;
+                update_post_meta((int)$mid, '_menu_item_url', esc_url_raw($a)); $menu++;
+            }
+        }
+        $res[] = array('de' => $de, 'a' => $a, 'cambios' => $n, 'paginas' => $donde, 'menu' => $menu);
+    }
+    if ($copia) update_option('planb_enlaces_copia', array('fecha' => time(), 'datos' => $copia), false);
+    if ($tocadas) {
+        if (class_exists('\\Elementor\\Plugin') && isset(\Elementor\Plugin::$instance->files_manager)) \Elementor\Plugin::$instance->files_manager->clear_cache();
+        if (function_exists('planb_vaciar_caches')) planb_vaciar_caches();
+    }
+    return array('resultado' => $res, 'paginas_tocadas' => count($tocadas));
 }
 
 function planb_instalar_zip(WP_REST_Request $req)

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.67
+ * Version: 1.7.68
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.67');
+define('PLANB_CONECTOR_VERSION', '1.7.68');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -27,6 +27,9 @@ if (is_file(dirname(__FILE__) . '/restaurar.php')) require_once dirname(__FILE__
 // pueda leer, para saber qué plugin o tema rompe una parte de la web (p. ej. el escritorio de puertofish.es). Solo lo lee el panel.
 // 1.7.63: WordPress pinta su «error crítico» y corta antes de que se ejecute lo nuestro; por eso se apunta también desde su
 // propio aviso (filtro wp_php_error_message, que recibe el error), y lo de al cerrar queda para cuando WordPress no lo coge.
+// 1.7.68 (Jesús, 7/12/2026, aranchakonde.com: 600 «Allowed memory size exhausted» y aquí no quedó ninguno): cuando PHP se queda
+// sin memoria, apuntar el error también necesita memoria. Se guarda una reserva pequeña que se suelta justo antes de apuntarlo.
+$GLOBALS['planb_reserva'] = str_repeat(' ', 512 * 1024);
 register_shutdown_function('planb_guardar_fatal');
 add_filter('wp_php_error_message', 'planb_guardar_fatal_aviso', 1, 2);
 function planb_guardar_fatal_aviso($mensaje, $error)
@@ -43,6 +46,8 @@ function planb_guardar_fatal_de($e)
     static $hecho = false;
     if ($hecho) return;
     if (!$e || !in_array((int)$e['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_RECOVERABLE_ERROR), true)) return;
+    $GLOBALS['planb_reserva'] = null; // 1.7.68: se suelta la reserva para poder apuntarlo aunque se haya acabado la memoria
+    if (stripos((string)$e['message'], 'Allowed memory size') !== false) @ini_set('memory_limit', (string)(max(64, (int)ini_get('memory_limit')) + 32) . 'M');
     if (!function_exists('get_option') || !function_exists('update_option')) return;
     $f = str_replace(ABSPATH, '', (string)$e['file']);
     $u = isset($_SERVER['REQUEST_URI']) ? (string)strtok((string)$_SERVER['REQUEST_URI'], '?') : '';
@@ -2572,7 +2577,70 @@ function planb_borrar_clon(WP_REST_Request $req)
 function planb_php(WP_REST_Request $req)
 {
     $ult = get_option('planb_fatales');
-    return array('php' => PHP_VERSION, 'wp' => $GLOBALS['wp_version'], 'fatales' => planb_errores_recientes(20), 'ultimos_fatales' => is_array($ult) ? $ult : array());
+    return array('php' => PHP_VERSION, 'wp' => $GLOBALS['wp_version'], 'fatales' => planb_errores_recientes(20), 'ultimos_fatales' => is_array($ult) ? $ult : array(),
+        // 1.7.68: para que el panel diga la causa solo (Jesús, 7/12/2026): los errores graves que apunta WooCommerce,
+        // los cambios de plugins, temas y WordPress de los últimos días (con quién los hizo) y la memoria de PHP
+        'woo_fatales' => planb_woo_fatales(48), 'cambios' => planb_cambios_recientes(72),
+        'memoria' => (string)ini_get('memory_limit'), 'memoria_wp' => defined('WP_MEMORY_LIMIT') ? (string)WP_MEMORY_LIMIT : '');
+}
+
+/**
+ * 1.7.68: errores graves que WooCommerce apunta en su registro «fatal-errors» (archivos de wc-logs o su tabla), agrupados por
+ * mensaje: cuántas veces, la primera y la última, y el archivo donde pasa. Solo lectura. Los más repetidos primero.
+ */
+function planb_woo_fatales($horas)
+{
+    global $wpdb;
+    $desde = time() - (int)$horas * 3600; $lineas = array();
+    $dir = defined('WC_LOG_DIR') ? WC_LOG_DIR : '';
+    if (!$dir && function_exists('wp_upload_dir')) { $up = wp_upload_dir(null, false); $dir = trailingslashit($up['basedir']) . 'wc-logs/'; }
+    if ($dir && is_dir($dir)) {
+        $arch = glob(trailingslashit($dir) . 'fatal-errors-*.log');
+        if ($arch) {
+            usort($arch, 'planb_por_fecha_desc');
+            foreach (array_slice($arch, 0, 3) as $f) {
+                if (!is_readable($f) || filemtime($f) < $desde) continue;
+                $h = @fopen($f, 'r'); if (!$h) continue;
+                $tam = filesize($f); fseek($h, max(0, $tam - 400000)); $txt = stream_get_contents($h); fclose($h);
+                foreach (explode("\n", $txt) as $l) if (preg_match('/^(\d{4}-\d\d-\d\dT[0-9:+\-]+)\s+(CRITICAL|EMERGENCY|ALERT|ERROR)\s+(.*)$/', trim($l), $m)) $lineas[] = array(strtotime($m[1]), $m[3]);
+            }
+        }
+    }
+    if (!$lineas) {
+        $t = $wpdb->prefix . 'woocommerce_log';
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)) === $t) {
+            $filas = $wpdb->get_results($wpdb->prepare("SELECT timestamp, message, context FROM `$t` WHERE source='fatal-errors' AND timestamp > %s ORDER BY log_id DESC LIMIT 800", gmdate('Y-m-d H:i:s', $desde)), ARRAY_A);
+            foreach ((array)$filas as $r) $lineas[] = array(strtotime($r['timestamp'] . ' UTC'), $r['message'] . ' CONTEXT: ' . $r['context']);
+        }
+    }
+    $g = array();
+    foreach ($lineas as $x) {
+        if (!$x[0] || $x[0] < $desde) continue;
+        $msg = trim(preg_replace('/\s+CONTEXT:.*$/s', '', $x[1]));
+        $arch = preg_match('/"file"\s*:\s*"([^"]+)"/', str_replace('\\/', '/', $x[1]), $mm) ? str_replace(ABSPATH, '', $mm[1]) : '';
+        if ($arch === '' && preg_match('/ in (\/\S+\.php)/', $msg, $mm)) $arch = str_replace(ABSPATH, '', $mm[1]);
+        $k = substr(preg_replace('/\d+/', '#', $msg), 0, 160);
+        if (!isset($g[$k])) $g[$k] = array('msg' => substr($msg, 0, 400), 'n' => 0, 'primera' => $x[0], 'ultima' => $x[0], 'archivo' => substr($arch, 0, 200));
+        $g[$k]['n']++;
+        if ($x[0] < $g[$k]['primera']) $g[$k]['primera'] = $x[0];
+        if ($x[0] > $g[$k]['ultima']) $g[$k]['ultima'] = $x[0];
+        if ($g[$k]['archivo'] === '' && $arch !== '') $g[$k]['archivo'] = substr($arch, 0, 200);
+    }
+    usort($g, 'planb_por_n_desc');
+    return array_slice(array_values($g), 0, 5);
+}
+function planb_por_fecha_desc($a, $b) { return filemtime($b) - filemtime($a); }
+function planb_por_n_desc($a, $b) { return $b['n'] - $a['n']; }
+
+/** 1.7.68: plugins, temas y WordPress actualizados, instalados, activados o quitados en las últimas $horas, y quién lo hizo. */
+function planb_cambios_recientes($horas)
+{
+    global $wpdb;
+    $t = planb_registro_tabla();
+    $filas = $wpdb->get_results($wpdb->prepare("SELECT fecha, usuario, accion, objeto FROM `$t` WHERE tipo IN ('plugin','theme','tema','core') AND fecha > %s ORDER BY id DESC LIMIT 40", gmdate('Y-m-d H:i:s', time() - (int)$horas * 3600)), ARRAY_A);
+    $o = array();
+    foreach ((array)$filas as $r) $o[] = array('t' => strtotime($r['fecha'] . ' UTC'), 'quien' => (string)$r['usuario'], 'que' => (string)$r['accion'], 'objeto' => substr((string)$r['objeto'], 0, 200));
+    return $o;
 }
 
 /** Errores graves de PHP en el registro de la web en los últimos $min minutos (si el registro se puede leer). */

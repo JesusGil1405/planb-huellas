@@ -546,6 +546,18 @@
                 "seguro.php": "dae09ee17f4f2611d26bacf10c93c3c2074118904b8f6d410e1ce419f0daae58"
             },
             "publicado": "2026-12-09T07:55:50+00:00"
+        },
+        "1.7.71": {
+            "archivos": {
+                "cacert.pem": "d87887200c9a705dccc937b9b83b5e67e47024c4a4b7f9dd15700c72e0f55453",
+                "limpieza.php": "3f7ca253dc7e22c894111c56ea252cfd4e77507f11e796dd5811fc5816617976",
+                "piel.php": "de562d3d93f187d5808ac0b0e3d9f5fdf33787bc79d836a97f33cd0621a0433d",
+                "planb-conector.php": "938c9d1130a065b4bdfc4dc3cb71cfd2097bf0c07cc064b5835ff7b7fe716d12",
+                "rescate.php": "acbbc3ad2e5efc5f71c3e3a573f78535ed92fe0e41f58db3df12aef8f78f3393",
+                "restaurar.php": "c5cf06e4c1c1f4ea8a2d9db40dc7bc59734069c676b1b94614595ea7d2116e2f",
+                "seguro.php": "dae09ee17f4f2611d26bacf10c93c3c2074118904b8f6d410e1ce419f0daae58"
+            },
+            "publicado": "2026-12-09T09:56:39+00:00"
         }
     },
     "plugins": {

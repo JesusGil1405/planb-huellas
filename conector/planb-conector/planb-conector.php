@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.69
+ * Version: 1.7.70
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.69');
+define('PLANB_CONECTOR_VERSION', '1.7.70');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -432,6 +432,35 @@ add_action('before_delete_post', function ($id) { $p = get_post($id); if ($p && 
 add_action('activated_plugin', function ($p) { planb_apuntar('plugin', 'Plugin activado', $p); });
 add_action('deactivated_plugin', function ($p) { planb_apuntar('plugin', 'Plugin desactivado', $p); });
 add_action('deleted_plugin', function ($p, $ok) { if ($ok) planb_apuntar('plugin', 'Plugin borrado', $p); }, 10, 2);
+/*
+ * 1.7.70 · ACTUALIZACIONES POR FUERA DEL PANEL (Jesús, 9/12/2026: Arancha Konde, Elementor 4.4.2 puesto por las actualizaciones
+ * automáticas de WordPress, sin copia ni comprobación). Con «planb_sin_autoupdates» = 1, WordPress no actualiza solo plugins
+ * ni temas: los actualiza el panel (con copia antes y comprobación después). Las actualizaciones menores de WordPress (las de
+ * seguridad) se dejan como están. «apagar» = 0 lo deja como estaba. Las de Plesk (WP Toolkit) no se pueden apagar desde aquí.
+ */
+if (get_option('planb_sin_autoupdates') === '1') {
+    add_filter('auto_update_plugin', '__return_false', 99);
+    add_filter('auto_update_theme', '__return_false', 99);
+}
+function planb_autoupdates(WP_REST_Request $req)
+{
+    $apagar = (string)$req->get_param('apagar') !== '0';
+    $antes = array('plugins' => count((array)get_option('auto_update_plugins', array())), 'temas' => count((array)get_option('auto_update_themes', array())));
+    if ($apagar) {
+        update_option('planb_sin_autoupdates', '1', true);
+        if ($antes['plugins']) update_option('planb_autoupdates_copia', array('plugins' => get_option('auto_update_plugins', array()), 'temas' => get_option('auto_update_themes', array())), false);
+        update_option('auto_update_plugins', array());
+        update_option('auto_update_themes', array());
+        planb_apuntar('ajustes', 'Actualizaciones automáticas de WordPress apagadas', 'las hace el panel');
+    } else {
+        delete_option('planb_sin_autoupdates');
+        $c = get_option('planb_autoupdates_copia');
+        if (is_array($c)) { update_option('auto_update_plugins', (array)$c['plugins']); update_option('auto_update_themes', (array)$c['temas']); }
+        planb_apuntar('ajustes', 'Actualizaciones automáticas de WordPress devueltas', '');
+    }
+    return array('apagadas' => $apagar, 'antes' => $antes);
+}
+
 /*
  * 1.7.69 · VERSIÓN ANTERIOR DE CADA PLUGIN (Jesús, 9/12/2026: primeros auxilios). Justo antes de que algo actualice un plugin
  * (el panel, WordPress solo, Plesk o una persona), se apunta qué versión había. Si la nueva rompe la web, el panel puede
@@ -960,6 +989,7 @@ add_action('rest_api_init', function () {
         'arreglar-enlaces' => array('POST', 'planb_arreglar_enlaces'), // 1.7.66
         'volver-version' => array('POST', 'planb_volver_version'), // 1.7.69
         'versiones-previas' => array('GET', 'planb_versiones_previas'), // 1.7.69
+        'autoupdates' => array('POST', 'planb_autoupdates'), // 1.7.70
         'licencia' => array('POST', 'planb_licencia'),
         'actualizar-bd' => array('POST', 'planb_actualizar_bd'),
         'php' => array('GET', 'planb_php'),

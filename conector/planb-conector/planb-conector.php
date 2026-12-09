@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.70
+ * Version: 1.7.71
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.70');
+define('PLANB_CONECTOR_VERSION', '1.7.71');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -31,6 +31,7 @@ if (is_file(dirname(__FILE__) . '/restaurar.php')) require_once dirname(__FILE__
 // sin memoria, apuntar el error también necesita memoria. Se guarda una reserva pequeña que se suelta justo antes de apuntarlo.
 $GLOBALS['planb_reserva'] = str_repeat(' ', 512 * 1024);
 register_shutdown_function('planb_guardar_fatal');
+register_shutdown_function('planb_memoria_apuntar'); // 1.7.71
 add_filter('wp_php_error_message', 'planb_guardar_fatal_aviso', 1, 2);
 function planb_guardar_fatal_aviso($mensaje, $error)
 {
@@ -993,6 +994,11 @@ add_action('rest_api_init', function () {
         'licencia' => array('POST', 'planb_licencia'),
         'actualizar-bd' => array('POST', 'planb_actualizar_bd'),
         'php' => array('GET', 'planb_php'),
+        'salud' => array('GET', 'planb_salud'), // 1.7.71: memoria al límite, tareas de WooCommerce atascadas, cron y opciones pesadas
+        'imagenes' => array('GET', 'planb_imagenes'), // 1.7.71: imágenes de más de 1 MB
+        '404s' => array('GET', 'planb_404s'), // 1.7.71: direcciones que dan 404 y su página probable
+        'redirigir' => array('POST', 'planb_redirigir'), // 1.7.71: redirección 301 de una dirección que da 404
+        'endurecer' => array('POST', 'planb_endurecer'), // 1.7.71: editor de archivos, XML-RPC y comentarios (con botón y reversible)
         'compat' => array('POST', 'planb_compat'),
         'quitar-plugin' => array('POST', 'planb_quitar_plugin'),
         'quitar-tema' => array('POST', 'planb_quitar_tema'),
@@ -2099,6 +2105,17 @@ function planb_quitar_plugin(WP_REST_Request $req)
     if ($archivo === '' || !isset($todos[$archivo])) { planb_silencio_terminar(); return new WP_Error('no_instalado', 'Esta web no tiene ese plugin', array('status' => 409)); }
     if (strpos($archivo, 'planb-conector/') === 0) { planb_silencio_terminar(); return new WP_Error('param', 'El conector no se puede quitar desde aquí', array('status' => 400)); }
     if (is_plugin_active($archivo) || is_plugin_active_for_network($archivo)) deactivate_plugins($archivo, true, is_multisite());
+    // 1.7.71: plugins que ya estaban desactivados se quitan SIN su desinstalador (no se borran sus ajustes ni sus datos):
+    // si algún día se vuelve a instalar, lo encuentra todo como estaba
+    if ((string)$req->get_param('conservar_datos') === '1') {
+        $dir = WP_PLUGIN_DIR . '/' . (strpos($archivo, '/') !== false ? dirname($archivo) : $archivo);
+        if (strpos(realpath($dir) ?: '', realpath(WP_PLUGIN_DIR) . '/') === 0) planb_borrar_arbol($dir);
+        wp_clean_plugins_cache(true);
+        $sigue = isset(get_plugins()[$archivo]);
+        planb_silencio_terminar();
+        if ($sigue) return new WP_Error('borrar', 'No se pudo eliminar: los archivos no se dejan borrar', array('status' => 500));
+        return array('quitado' => $archivo, 'nombre' => $todos[$archivo]['Name'], 'datos' => 'conservados');
+    }
     $r = delete_plugins(array($archivo));
     wp_clean_plugins_cache(true);
     $sigue = isset(get_plugins()[$archivo]);
@@ -3385,4 +3402,196 @@ if (get_option('planb_trampa_registro') === '1') {
         if (planb_trampa_cazado() && is_wp_error($err)) { planb_trampa_apuntar(); $err->add('planb_robot', 'No se ha podido crear la cuenta.'); }
         return $err;
     }, 10, 1);
+}
+
+/* ───────────── 1.7.71 · CUIDADOS AUTOMÁTICOS (Jesús, 9/12/2026: «que el panel lo vea venir y lo haga solo») ─────────────
+ * Todo solo lee o hace cambios pequeños y reversibles. Compatible con PHP 5.6. */
+
+/** Bytes de un valor de php.ini («256M», «1G», «-1»). -1 = sin límite. */
+function planb_ini_bytes($v)
+{
+    $v = trim((string)$v);
+    if ($v === '' || $v === '-1') return -1;
+    $n = (float)$v; $u = strtolower(substr($v, -1));
+    if ($u === 'g') $n *= 1073741824; elseif ($u === 'm') $n *= 1048576; elseif ($u === 'k') $n *= 1024;
+    return (int)$n;
+}
+
+/**
+ * Memoria al límite: al terminar cada página se mira cuánta memoria ha usado. Solo si pasa del 60 % del límite se apunta
+ * (la mayor del día, la página y cuántas veces), para avisar ANTES de que se quede sin memoria. Casi nunca escribe nada.
+ */
+function planb_memoria_apuntar()
+{
+    if (!function_exists('get_option') || !function_exists('update_option')) return;
+    $lim = planb_ini_bytes(ini_get('memory_limit'));
+    $pico = memory_get_peak_usage(true);
+    if ($lim <= 0 || $pico < 0.6 * $lim) return;
+    $hoy = gmdate('Y-m-d');
+    $m = get_option('planb_memoria');
+    if (!is_array($m) || !isset($m['dia'])) $m = array('dia' => $hoy, 'pico' => 0, 'n' => 0);
+    if ($m['dia'] !== $hoy) $m = array('dia' => $hoy, 'pico' => 0, 'n' => 0, 'ayer' => array('dia' => $m['dia'], 'pico' => (int)$m['pico'], 'limite' => (int)(isset($m['limite']) ? $m['limite'] : 0), 'n' => (int)$m['n'], 'pagina' => isset($m['pagina']) ? $m['pagina'] : ''));
+    $nuevo = $pico > (int)$m['pico'];
+    if (!$nuevo && mt_rand(1, 10) !== 1) return; // las demás veces se cuenta por muestreo (1 de cada 10)
+    $m['n'] = (int)$m['n'] + ($nuevo ? 1 : 10);
+    if ($nuevo) { $m['pico'] = $pico; $m['limite'] = $lim; $m['t'] = time(); $m['pagina'] = isset($_SERVER['REQUEST_URI']) ? substr((string)strtok((string)$_SERVER['REQUEST_URI'], '?'), 0, 200) : ''; }
+    @update_option('planb_memoria', $m, false);
+}
+
+/** ¿Existe esta tabla? (sin LIKE: el _ del prefijo es un comodín) */
+function planb_tabla_existe($t)
+{
+    global $wpdb;
+    return (int)$wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', $t)) > 0;
+}
+
+/** Salud por dentro: memoria al límite, tareas de WooCommerce atascadas, cron de WordPress atrasado y opciones que cargan siempre. Solo lee. */
+function planb_salud(WP_REST_Request $req)
+{
+    global $wpdb;
+    $o = array('memoria' => get_option('planb_memoria') ?: null, 'memory_limit' => (string)ini_get('memory_limit'));
+    // Tareas programadas de WooCommerce (Action Scheduler): correos de pedidos, cobros, stock…
+    $t = $wpdb->prefix . 'actionscheduler_actions';
+    if (planb_tabla_existe($t)) {
+        $hace2h = gmdate('Y-m-d H:i:s', time() - 7200); $hace24 = gmdate('Y-m-d H:i:s', time() - 86400);
+        $o['cola'] = array(
+            'atrasadas' => (int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM `$t` WHERE status='pending' AND scheduled_date_gmt > '2000-01-01' AND scheduled_date_gmt < %s", $hace2h)),
+            'mas_antigua' => (string)$wpdb->get_var("SELECT MIN(scheduled_date_gmt) FROM `$t` WHERE status='pending' AND scheduled_date_gmt > '2000-01-01'"),
+            'fallidas_24h' => (int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM `$t` WHERE status='failed' AND last_attempt_gmt > %s", $hace24)),
+            'fallidas_hooks' => $wpdb->get_results($wpdb->prepare("SELECT hook, COUNT(*) n FROM `$t` WHERE status='failed' AND last_attempt_gmt > %s GROUP BY hook ORDER BY n DESC LIMIT 5", $hace24), ARRAY_A),
+            'atrasadas_hooks' => $wpdb->get_results($wpdb->prepare("SELECT hook, COUNT(*) n FROM `$t` WHERE status='pending' AND scheduled_date_gmt > '2000-01-01' AND scheduled_date_gmt < %s GROUP BY hook ORDER BY n DESC LIMIT 5", $hace2h), ARRAY_A),
+        );
+    }
+    // Cron de WordPress: la tarea más atrasada
+    if (function_exists('_get_cron_array')) {
+        $c = _get_cron_array(); $min = is_array($c) && $c ? min(array_keys($c)) : 0;
+        $o['cron'] = array('atrasado_min' => $min ? max(0, (int)floor((time() - (int)$min) / 60)) : 0, 'desactivado' => defined('DISABLE_WP_CRON') && DISABLE_WP_CRON);
+    }
+    // Opciones que se cargan en cada visita (si pesan mucho, toda la web va más lenta)
+    $o['autoload'] = array(
+        'bytes' => (int)$wpdb->get_var("SELECT SUM(LENGTH(option_value)) FROM {$wpdb->options} WHERE autoload IN ('yes','on','auto-on','auto')"),
+        'mayores' => $wpdb->get_results("SELECT option_name nombre, LENGTH(option_value) bytes FROM {$wpdb->options} WHERE autoload IN ('yes','on','auto-on','auto') ORDER BY LENGTH(option_value) DESC LIMIT 8", ARRAY_A),
+        'transitorios_caducados' => (int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->options} WHERE option_name LIKE %s AND option_value < %d", $wpdb->esc_like('_transient_timeout_') . '%', time())),
+    );
+    $o['endurecer'] = planb_endurecer_estado();
+    return $o;
+}
+
+/** Imágenes de más de 1 MB (las 3000 más nuevas). Solo lee. */
+function planb_imagenes(WP_REST_Request $req)
+{
+    global $wpdb;
+    $ids = $wpdb->get_col("SELECT ID FROM {$wpdb->posts} WHERE post_type='attachment' AND post_mime_type LIKE 'image/%' ORDER BY ID DESC LIMIT 3000");
+    $grandes = array(); $total = 0;
+    foreach ($ids as $id) {
+        $f = get_attached_file((int)$id);
+        if (!$f || !is_file($f)) continue;
+        $b = (int)@filesize($f);
+        if ($b < 1048576) continue;
+        $total++;
+        if (count($grandes) < 15) $grandes[] = array('url' => wp_get_attachment_url((int)$id), 'mb' => round($b / 1048576, 1), 'fecha' => get_the_date('Y-m-d', (int)$id));
+    }
+    usort($grandes, 'planb_por_mb_desc');
+    return array('revisadas' => count($ids), 'grandes' => $total, 'lista' => $grandes);
+}
+function planb_por_mb_desc($a, $b) { return $b['mb'] < $a['mb'] ? -1 : ($b['mb'] > $a['mb'] ? 1 : 0); }
+
+/*
+ * 404 · direcciones que no existen. Se cuentan las de personas (no robots, ni archivos de código o imágenes) y, si el panel
+ * ha puesto una redirección para esa dirección, se manda a la página buena (301). Como mucho 300 direcciones apuntadas.
+ */
+function planb_404_ruta_actual()
+{
+    $p = isset($_SERVER['REQUEST_URI']) ? (string)parse_url((string)$_SERVER['REQUEST_URI'], PHP_URL_PATH) : '';
+    return $p === '' ? '' : '/' . trim(rawurldecode($p), '/');
+}
+add_action('template_redirect', function () {
+    if (!is_404() || is_admin()) return;
+    $ruta = planb_404_ruta_actual();
+    if ($ruta === '' || $ruta === '/') return;
+    $red = get_option('planb_redirecciones');
+    if (is_array($red) && isset($red[strtolower($ruta)])) { wp_safe_redirect($red[strtolower($ruta)], 301); exit; }
+    $ua = isset($_SERVER['HTTP_USER_AGENT']) ? (string)$_SERVER['HTTP_USER_AGENT'] : '';
+    if ($ua === '' || preg_match('/bot|crawl|spider|slurp|curl|wget|python|scan|monitor|PanelPlanB/i', $ua)) return;
+    if (preg_match('#\.(php|js|css|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|txt|xml|env|bak|sql|zip)$|/wp-(admin|includes|content|json)/#i', $ruta)) return;
+    $l = get_option('planb_404');
+    if (!is_array($l)) $l = array();
+    $k = strtolower(substr($ruta, 0, 250));
+    if (!isset($l[$k]) && count($l) >= 300) return;
+    if (isset($l[$k]) && $l[$k][0] >= 50 && mt_rand(1, 5) !== 1) return; // las muy repetidas, por muestreo
+    $n = isset($l[$k]) ? (int)$l[$k][0] : 0;
+    $l[$k] = array($n + ($n >= 50 ? 5 : 1), time());
+    @update_option('planb_404', $l, false);
+}, 1);
+
+/** La página que probablemente buscaban: una sola publicada con el mismo nombre en la dirección (página, entrada o producto). */
+function planb_404_propuesta($ruta)
+{
+    global $wpdb;
+    $slug = sanitize_title(basename($ruta));
+    if ($slug === '') return '';
+    $tipos = array_values(array_diff(get_post_types(array('public' => true)), array('attachment')));
+    if (!$tipos) return '';
+    $ph = implode(',', array_fill(0, count($tipos), '%s'));
+    $ids = $wpdb->get_col($wpdb->prepare("SELECT ID FROM {$wpdb->posts} WHERE post_name=%s AND post_status='publish' AND post_type IN ($ph) LIMIT 2", array_merge(array($slug), $tipos)));
+    if (count($ids) !== 1) return '';
+    $u = get_permalink((int)$ids[0]);
+    if (!$u || '/' . trim((string)parse_url($u, PHP_URL_PATH), '/') === strtolower($ruta)) return '';
+    return $u;
+}
+
+function planb_404s(WP_REST_Request $req)
+{
+    $l = get_option('planb_404');
+    if (!is_array($l)) $l = array();
+    uasort($l, 'planb_por_n0_desc');
+    $o = array();
+    foreach (array_slice($l, 0, 30, true) as $ruta => $x) $o[] = array('ruta' => (string)$ruta, 'veces' => (int)$x[0], 'ultima' => (int)$x[1], 'propuesta' => planb_404_propuesta((string)$ruta));
+    $red = get_option('planb_redirecciones');
+    return array('lista' => $o, 'redirecciones' => is_array($red) ? $red : array());
+}
+function planb_por_n0_desc($a, $b) { return (int)$b[0] - (int)$a[0]; }
+
+/** Pone (o quita con quitar=1) una redirección 301 de una dirección propia a otra página de la misma web. */
+function planb_redirigir(WP_REST_Request $req)
+{
+    $desde = '/' . trim((string)parse_url((string)$req->get_param('desde'), PHP_URL_PATH), '/');
+    if ($desde === '/' || strlen($desde) > 250) return new WP_Error('param', 'Dirección no válida', array('status' => 400));
+    $k = strtolower(rawurldecode($desde));
+    $red = get_option('planb_redirecciones');
+    if (!is_array($red)) $red = array();
+    if ((string)$req->get_param('quitar') === '1') { unset($red[$k]); update_option('planb_redirecciones', $red, true); planb_apuntar('seo', 'Redirección quitada', $desde); return array('ok' => true, 'redirecciones' => count($red)); }
+    $hacia = esc_url_raw((string)$req->get_param('hacia'));
+    $hh = strtolower((string)parse_url($hacia, PHP_URL_HOST)); $hw = strtolower((string)parse_url(home_url('/'), PHP_URL_HOST));
+    if ($hacia === '' || preg_replace('/^www\./', '', $hh) !== preg_replace('/^www\./', '', $hw)) return new WP_Error('param', 'Solo se redirige a páginas de la propia web', array('status' => 400));
+    if (count($red) >= 500 && !isset($red[$k])) return new WP_Error('lleno', 'Ya hay 500 redirecciones', array('status' => 409));
+    $red[$k] = $hacia;
+    update_option('planb_redirecciones', $red, true);
+    $l = get_option('planb_404'); if (is_array($l) && isset($l[$k])) { unset($l[$k]); update_option('planb_404', $l, false); }
+    planb_apuntar('seo', 'Redirección puesta', $desde . ' → ' . $hacia);
+    return array('ok' => true, 'redirecciones' => count($red));
+}
+
+/*
+ * ENDURECER WORDPRESS (con botón en el panel y reversible): sin editor de archivos en el escritorio, sin XML-RPC
+ * (por donde entran muchos ataques de contraseñas) y comentarios cerrados en webs que no los usan.
+ */
+function planb_endurecer_estado()
+{
+    $e = get_option('planb_endurecer');
+    $e = is_array($e) ? $e : array();
+    return array('editar' => !empty($e['editar']), 'xmlrpc' => !empty($e['xmlrpc']), 'comentarios' => !empty($e['comentarios']));
+}
+function planb_endurecer(WP_REST_Request $req)
+{
+    $e = planb_endurecer_estado();
+    foreach (array('editar', 'xmlrpc', 'comentarios') as $k) { $v = $req->get_param($k); if ($v !== null && $v !== '') $e[$k] = (string)$v === '1'; }
+    update_option('planb_endurecer', $e, true);
+    planb_apuntar('seguridad', 'Protección de WordPress cambiada', implode(', ', array_keys(array_filter($e))) ?: 'ninguna');
+    return array('ok' => true, 'endurecer' => $e);
+}
+if ($GLOBALS['planb_endurecer'] = planb_endurecer_estado()) {
+    if ($GLOBALS['planb_endurecer']['editar'] && !defined('DISALLOW_FILE_EDIT')) define('DISALLOW_FILE_EDIT', true);
+    if ($GLOBALS['planb_endurecer']['xmlrpc']) { add_filter('xmlrpc_enabled', '__return_false'); add_filter('xmlrpc_methods', '__return_empty_array'); }
+    if ($GLOBALS['planb_endurecer']['comentarios']) { add_filter('comments_open', '__return_false', 20, 0); add_filter('pings_open', '__return_false', 20, 0); }
 }

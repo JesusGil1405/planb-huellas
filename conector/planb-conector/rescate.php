@@ -48,6 +48,7 @@ $datos = json_decode($cuerpo, true);
  *   quitar-mantenimiento → borra el .maintenance que dejó una actualización cortada
  *   apagar-plugin       → aparta la carpeta del plugin (se renombra, no se borra) para que WordPress no lo cargue
  *   encender-plugin     → la devuelve a su sitio
+ *   subir-memoria       → (1.7.69) sube la memoria de PHP a 512 MB con un plugin obligatorio (quitar-memoria lo quita)
  * Sin «accion», restaura un punto (como siempre).
  */
 $accion = isset($datos['accion']) ? (string)$datos['accion'] : '';
@@ -79,7 +80,8 @@ if ($accion !== '') {
             $mt = (int)@filemtime($d);
             if ($mt > time() - 3 * 86400) $recientes[] = array('slug' => $b, 'cuando' => $mt);
         }
-        rescate_salir(200, array('mantenimiento' => is_file($m) ? time() - (int)@filemtime($m) : null, 'fatal' => $fatal, 'recientes' => $recientes, 'apagados' => $apagados, 'ahora' => time()));
+        rescate_salir(200, array('mantenimiento' => is_file($m) ? time() - (int)@filemtime($m) : null, 'fatal' => $fatal, 'recientes' => $recientes, 'apagados' => $apagados, 'ahora' => time(),
+            'memoria' => (string)@ini_get('memory_limit'), 'memoria_subida' => is_file($contenido . '/mu-plugins/planb-memoria.php'))); // 1.7.69
     }
     if (!defined('PLANB_RESTAURAR_LIB')) define('PLANB_RESTAURAR_LIB', 1);
     require_once __DIR__ . '/restaurar.php';
@@ -87,6 +89,26 @@ if ($accion !== '') {
     if ($accion === 'quitar-mantenimiento') {
         $m = $raiz . '/.maintenance';
         rescate_salir(200, array('quitado' => is_file($m) ? @unlink($m) : true));
+    }
+    /*
+     * 1.7.69 · Primeros auxilios (Jesús, 9/12/2026: «tengo que recurrir a ti, eso no puede pasar»). Si la web se queda sin
+     * memoria (Arancha Konde, Plantas Villor), se le sube a 512 MB con un plugin obligatorio de una línea, que se carga antes
+     * que los demás. Funciona aunque WordPress no arranque. No toca wp-config.php ni php.ini. «quitar-memoria» lo deja como estaba.
+     */
+    if ($accion === 'subir-memoria' || $accion === 'quitar-memoria') {
+        $mu = $contenido . '/mu-plugins';
+        $f = $mu . '/planb-memoria.php';
+        if ($accion === 'quitar-memoria') rescate_salir(200, array('quitada' => is_file($f) ? @unlink($f) : true));
+        $mb = isset($datos['mb']) ? max(256, min(1024, (int)$datos['mb'])) : 512;
+        if (!is_dir($mu)) @mkdir($mu, 0755, true);
+        $php = "<?php\n// Plan B Conector: memoria subida a {$mb} MB el " . gmdate('d/m/Y H:i') . " UTC porque la web se quedaba sin memoria.\n"
+            . "// Para quitarla, borra este archivo (o pulsa «Quitar la memoria extra» en el Panel Plan B).\n"
+            . "\$planb_m = (string)@ini_get('memory_limit');\n"
+            . "\$planb_n = is_numeric(\$planb_m) ? (int)\$planb_m / 1048576 : (int)\$planb_m * (stripos(\$planb_m, 'G') !== false ? 1024 : (stripos(\$planb_m, 'M') !== false ? 1 : (stripos(\$planb_m, 'K') !== false ? 1 / 1024 : 0)));\n"
+            . "if (\$planb_m !== '-1' && \$planb_n < {$mb}) @ini_set('memory_limit', '{$mb}M');\n"
+            . "unset(\$planb_m, \$planb_n);\n";
+        $ok = @file_put_contents($f, $php) !== false;
+        rescate_salir(200, array('subida' => $ok, 'mb' => $mb, 'antes' => (string)@ini_get('memory_limit')));
     }
     $slug = isset($datos['slug']) ? (string)$datos['slug'] : '';
     if (!preg_match('/^[A-Za-z0-9._-]{1,100}$/', $slug) || $slug === 'planb-conector' || strpos($slug, '..') !== false) rescate_salir(400, array('error' => 'slug'));

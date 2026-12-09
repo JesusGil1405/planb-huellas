@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.68
+ * Version: 1.7.69
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.68');
+define('PLANB_CONECTOR_VERSION', '1.7.69');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -432,6 +432,86 @@ add_action('before_delete_post', function ($id) { $p = get_post($id); if ($p && 
 add_action('activated_plugin', function ($p) { planb_apuntar('plugin', 'Plugin activado', $p); });
 add_action('deactivated_plugin', function ($p) { planb_apuntar('plugin', 'Plugin desactivado', $p); });
 add_action('deleted_plugin', function ($p, $ok) { if ($ok) planb_apuntar('plugin', 'Plugin borrado', $p); }, 10, 2);
+/*
+ * 1.7.69 · VERSIÓN ANTERIOR DE CADA PLUGIN (Jesús, 9/12/2026: primeros auxilios). Justo antes de que algo actualice un plugin
+ * (el panel, WordPress solo, Plesk o una persona), se apunta qué versión había. Si la nueva rompe la web, el panel puede
+ * volver a esa versión aunque no haya copia previa («volver-version»). Se guardan las últimas 30, con quién y cuándo.
+ */
+add_filter('upgrader_pre_install', function ($r, $extra) {
+    if (empty($extra['plugin']) || !function_exists('get_plugins')) return $r;
+    $f = (string)$extra['plugin'];
+    $todos = get_plugins();
+    if (!isset($todos[$f])) return $r;
+    $slug = dirname($f) === '.' ? basename($f, '.php') : dirname($f);
+    $l = get_option('planb_versiones_previas');
+    if (!is_array($l)) $l = array();
+    $l[$slug] = array('archivo' => $f, 'antes' => (string)$todos[$f]['Version'], 't' => time(), 'quien' => planb_quien_actualiza());
+    if (count($l) > 30) { uasort($l, function ($a, $b) { return $b['t'] - $a['t']; }); $l = array_slice($l, 0, 30, true); }
+    update_option('planb_versiones_previas', $l, false);
+    return $r;
+}, 10, 2);
+function planb_quien_actualiza()
+{
+    // Igual que planb_apuntar(): una llamada del panel llega por su API (planb/v1)
+    if (defined('REST_REQUEST') && REST_REQUEST && strpos((string)(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : ''), 'planb') !== false) return 'Panel';
+    $u = function_exists('wp_get_current_user') ? wp_get_current_user() : null;
+    if ($u && $u->ID) return (string)$u->user_login;
+    return defined('DOING_CRON') && DOING_CRON ? 'Tarea automática' : 'Sin sesión';
+}
+function planb_versiones_previas(WP_REST_Request $req)
+{
+    $l = get_option('planb_versiones_previas');
+    return array('previas' => is_array($l) ? $l : array());
+}
+
+/*
+ * 1.7.69 · VOLVER A LA VERSIÓN ANTERIOR de un plugin de wordpress.org (primeros auxilios). Solo de downloads.wordpress.org
+ * (como hace WordPress al actualizar) y solo si el plugin es el de wordpress.org (sin «Update URI» a otro sitio y publicado
+ * allí con ese nombre). Los de pago no se tocan aquí: el panel usa sus paquetes. Mantiene activo/inactivo como estaba, salvo
+ * «activar» = 1 (se usa después de apartarlo con el rescate).
+ */
+function planb_volver_version(WP_REST_Request $req)
+{
+    planb_silencio_empezar();
+    $r = planb_volver_version_real($req);
+    planb_silencio_terminar();
+    return $r;
+}
+function planb_volver_version_real(WP_REST_Request $req)
+{
+    planb_cargar_admin();
+    $slug = (string)$req->get_param('slug');
+    if (!planb_slug_ok($slug) || $slug === 'planb-conector') return new WP_Error('slug', 'Nombre no válido', array('status' => 400));
+    $l = get_option('planb_versiones_previas');
+    $version = (string)$req->get_param('version');
+    if ($version === '' && is_array($l) && isset($l[$slug]['antes'])) $version = (string)$l[$slug]['antes'];
+    if (!preg_match('/^[0-9][0-9A-Za-z.\-]{0,30}$/', $version)) return new WP_Error('version', 'No se sabe a qué versión volver', array('status' => 409));
+    $archivo = null; $ahora = null; $uri = '';
+    foreach (get_plugins() as $f => $p) if (strpos($f, $slug . '/') === 0 || $f === $slug . '.php') { $archivo = $f; $ahora = (string)$p['Version']; $uri = isset($p['UpdateURI']) ? (string)$p['UpdateURI'] : ''; }
+    if ($uri !== '' && !preg_match('#^(https?://)?(w\.org|wordpress\.org)/#i', $uri)) return new WP_Error('pago', 'Este plugin no es de wordpress.org: se vuelve con el paquete del panel', array('status' => 409));
+    if (!function_exists('plugins_api')) require_once ABSPATH . 'wp-admin/includes/plugin-install.php';
+    $info = plugins_api('plugin_information', array('slug' => $slug, 'fields' => array('versions' => true, 'sections' => false)));
+    if (is_wp_error($info) || empty($info->versions) || !isset($info->versions[$version])) return new WP_Error('pago', 'Esa versión no está en wordpress.org (plugin de pago o retirado)', array('status' => 409));
+    $url = (string)$info->versions[$version];
+    if (!preg_match('#^https://downloads\.wordpress\.org/plugin/[A-Za-z0-9._\-]+\.zip$#', $url)) return new WP_Error('url', 'Dirección de descarga no válida', array('status' => 409));
+    $activo = $archivo ? is_plugin_active($archivo) : false;
+    $tmp = download_url($url, 300);
+    if (is_wp_error($tmp)) return new WP_Error('descarga', 'No se pudo descargar: ' . $tmp->get_error_message(), array('status' => 502));
+    $carpetas = planb_zip_carpetas($tmp);
+    if ($carpetas === null || count($carpetas) !== 1 || $carpetas[0] !== $slug) { @unlink($tmp); return new WP_Error('paquete', 'El zip no es de ' . $slug, array('status' => 409)); }
+    $up = new Plugin_Upgrader(new Planb_Piel_Silenciosa());
+    if (version_compare($GLOBALS['wp_version'], '5.5', '>=')) $res = $up->install($tmp, array('overwrite_package' => true));
+    else { planb_borrar_arbol(WP_PLUGIN_DIR . '/' . $slug); $res = $up->install($tmp); }
+    @unlink($tmp);
+    if (is_wp_error($res) || !$res) return new WP_Error('instalar', 'No se pudo instalar: ' . (is_wp_error($res) ? $res->get_error_message() : implode(' ', $up->skin->msgs)), array('status' => 500));
+    wp_clean_plugins_cache(true);
+    $despues = null;
+    foreach (get_plugins() as $f => $p) if (strpos($f, $slug . '/') === 0 || $f === $slug . '.php') { $archivo = $f; $despues = (string)$p['Version']; }
+    if ($archivo && ($activo || (string)$req->get_param('activar') === '1') && !is_plugin_active($archivo)) { $ra = activate_plugin($archivo, '', false, false); $activo = !is_wp_error($ra); }
+    planb_apuntar('plugin', 'Plugin vuelto a la versión anterior', $slug . ' ' . $ahora . ' → ' . $despues);
+    return array('antes' => $ahora, 'despues' => $despues, 'activo' => $archivo ? is_plugin_active($archivo) : false);
+}
+
 add_action('upgrader_process_complete', function ($up, $d) {
     if (empty($d['type']) || empty($d['action'])) return;
     $que = $d['type'] === 'plugin' ? 'Plugin' : ($d['type'] === 'theme' ? 'Tema' : ($d['type'] === 'core' ? 'WordPress' : $d['type']));
@@ -878,6 +958,8 @@ add_action('rest_api_init', function () {
         'instalar-en-copia' => array('POST', 'planb_instalar_en_copia'),
         'entrar-copia' => array('POST', 'planb_entrar_copia'),
         'arreglar-enlaces' => array('POST', 'planb_arreglar_enlaces'), // 1.7.66
+        'volver-version' => array('POST', 'planb_volver_version'), // 1.7.69
+        'versiones-previas' => array('GET', 'planb_versiones_previas'), // 1.7.69
         'licencia' => array('POST', 'planb_licencia'),
         'actualizar-bd' => array('POST', 'planb_actualizar_bd'),
         'php' => array('GET', 'planb_php'),
@@ -922,7 +1004,7 @@ add_action('rest_api_init', function () {
         'resumen-retirar' => array('GET', 'planb_resumen_retirar'), // 1.7.48
     );
     // 1.7.37: los trabajos que cambian la web van de uno en uno (si hay otro en marcha, responde 409 «ocupada» y el panel espera)
-    $pesadas = array('punto', 'actualizar', 'restaurar', 'instalar-zip', 'instalar-en-copia', 'actualizar-bd', 'quitar-plugin', 'quitar-tema', 'desactivar-plugin', 'limpiar', 'deshacer-limpieza', 'optimizar-bd', 'elementor-arreglar', 'oew-arranque', 'borrar-punto', 'mantenimiento', 'arreglar-enlaces');
+    $pesadas = array('punto', 'actualizar', 'restaurar', 'instalar-zip', 'instalar-en-copia', 'actualizar-bd', 'quitar-plugin', 'quitar-tema', 'desactivar-plugin', 'limpiar', 'deshacer-limpieza', 'optimizar-bd', 'elementor-arreglar', 'oew-arranque', 'borrar-punto', 'mantenimiento', 'arreglar-enlaces', 'volver-version');
     foreach ($rutas as $r => $d) {
         $cb = $d[1];
         if (in_array($r, $pesadas, true) && function_exists('planb_rs_ocupar')) {
@@ -2608,7 +2690,7 @@ function planb_woo_fatales($horas)
     }
     if (!$lineas) {
         $t = $wpdb->prefix . 'woocommerce_log';
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $t)) === $t) {
+        if ((int)$wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', $t)) > 0) { // 1.7.69: sin LIKE (el _ del prefijo es comodín)
             $filas = $wpdb->get_results($wpdb->prepare("SELECT timestamp, message, context FROM `$t` WHERE source='fatal-errors' AND timestamp > %s ORDER BY log_id DESC LIMIT 800", gmdate('Y-m-d H:i:s', $desde)), ARRAY_A);
             foreach ((array)$filas as $r) $lineas[] = array(strtotime($r['timestamp'] . ' UTC'), $r['message'] . ' CONTEXT: ' . $r['context']);
         }

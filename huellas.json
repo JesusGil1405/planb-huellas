@@ -558,6 +558,18 @@
                 "seguro.php": "dae09ee17f4f2611d26bacf10c93c3c2074118904b8f6d410e1ce419f0daae58"
             },
             "publicado": "2026-12-09T09:56:39+00:00"
+        },
+        "1.7.72": {
+            "archivos": {
+                "cacert.pem": "d87887200c9a705dccc937b9b83b5e67e47024c4a4b7f9dd15700c72e0f55453",
+                "limpieza.php": "3f7ca253dc7e22c894111c56ea252cfd4e77507f11e796dd5811fc5816617976",
+                "piel.php": "de562d3d93f187d5808ac0b0e3d9f5fdf33787bc79d836a97f33cd0621a0433d",
+                "planb-conector.php": "c9cb6beac00a82e9f08176fbbd88813814756bb0ea37884e72a9b9fc26728902",
+                "rescate.php": "acbbc3ad2e5efc5f71c3e3a573f78535ed92fe0e41f58db3df12aef8f78f3393",
+                "restaurar.php": "c5cf06e4c1c1f4ea8a2d9db40dc7bc59734069c676b1b94614595ea7d2116e2f",
+                "seguro.php": "dae09ee17f4f2611d26bacf10c93c3c2074118904b8f6d410e1ce419f0daae58"
+            },
+            "publicado": "2026-12-10T10:16:21+00:00"
         }
     },
     "plugins": {
@@ -692,7 +704,8 @@
         "e4b00758460f89e9a14202becf7cae2b5a748bb784736b97c5539b903d46c3e8": "2026-11-27T01:44:55+00:00",
         "62470e08734f2ebb93ff5eaa9b6d760ddd4688b6ed03de6d1dc07a2852d7b581": "2026-11-27T22:26:50+00:00",
         "a08c892fd8bbcb68c6d33b339d5a3e6be04601088515e2d2adddf9f3dbdf8ebc": "2026-12-02T02:37:45+00:00",
-        "56eaddd6897ece369e6516a4d4d21912ff3383a5e9ebe07e57e619d07360bc9c": "2026-12-08T23:35:25+00:00"
+        "56eaddd6897ece369e6516a4d4d21912ff3383a5e9ebe07e57e619d07360bc9c": "2026-12-08T23:35:25+00:00",
+        "0fed2f0d6f7ecf0cab7c5a98f144a1d0cb5028d494e00a4ce06d77b417a4d980": "2026-12-10T10:16:22+00:00"
     },
     "envato_versiones": {
         "13881105": "4.8",
@@ -717,7 +730,7 @@
         "33484719": "1.1.2",
         "30334808": "1.2.8",
         "30277047": "2.0.2",
-        "20968615": "6.6.4.2",
+        "20968615": "6.6.5",
         "15605053": "6.0.4",
         "25257938": "1.2.16.18",
         "23717875": "9.7",

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.71
+ * Version: 1.7.72
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.71');
+define('PLANB_CONECTOR_VERSION', '1.7.72');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -736,6 +736,19 @@ function planb_autocomprobar($forzar = false)
     if ($r['estado'] === 'distinto') planb_apuntar('seguridad', 'conector distinto del publicado', $mal);
     return $r;
 }
+/**
+ * 1.7.72 (10/12/2026): la huella que va al panel. Si falta (se borra al actualizar el conector) o es de otra versión, se
+ * comprueba AL MOMENTO; antes esperaba hasta 24 h y la escalera automática se quedaba parada un día en cada versión.
+ * Si la lista aún no tenía esta versión, se vuelve a mirar como mucho cada 10 minutos.
+ */
+function planb_huella_para_estado()
+{
+    $h = get_option('planb_huella_propia');
+    $vieja = !is_array($h) || !isset($h['version']) || $h['version'] !== PLANB_CONECTOR_VERSION;
+    $sinLista = is_array($h) && isset($h['estado'], $h['ts']) && $h['estado'] === 'sin_lista' && $h['ts'] < time() - 10 * MINUTE_IN_SECONDS;
+    if ($vieja || $sinLista) { $r = planb_autocomprobar(true); return $r ? $r : null; }
+    return $h;
+}
 add_action('init', function () {
     if (get_transient('planb_huella_mirada') !== false) return;
     set_transient('planb_huella_mirada', 1, DAY_IN_SECONDS);
@@ -1252,7 +1265,7 @@ function planb_estado(WP_REST_Request $req)
     return array(
         'conector' => PLANB_CONECTOR_VERSION,
         'restos_borrados' => (string)get_option('planb_restos_borrados'), // 1.7.21: restos de copias borrados (auditoría 1.4)
-        'huella' => get_option('planb_huella_propia') ?: null, // 1.7.22: ¿coinciden sus archivos con la lista pública?
+        'huella' => planb_huella_para_estado(), // 1.7.22: ¿coinciden sus archivos con la lista pública? (1.7.72: al momento tras actualizar)
         'url' => home_url('/'),
         'escudo' => array_keys(planb_escudo_activos()),
         'admin' => admin_url(),

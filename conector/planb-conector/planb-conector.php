@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.73
+ * Version: 1.7.74
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.73');
+define('PLANB_CONECTOR_VERSION', '1.7.74');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -439,9 +439,28 @@ add_action('deleted_plugin', function ($p, $ok) { if ($ok) planb_apuntar('plugin
  * ni temas: los actualiza el panel (con copia antes y comprobación después). Las actualizaciones menores de WordPress (las de
  * seguridad) se dejan como están. «apagar» = 0 lo deja como estaba. Las de Plesk (WP Toolkit) no se pueden apagar desde aquí.
  */
-if (get_option('planb_sin_autoupdates') === '1') {
+/*
+ * 1.7.74 (Jesús, 11/12/2026: lamigademariana.com). Jetpack/WordPress.com mandó actualizar WooCommerce por xmlrpc a las 04:44; el
+ * cargador de Jetpack tumbó la actualización a medias y la tienda cayó. Desde ahora, en todas las webs (salvo «apagar» = 0):
+ * plugins y temas solo los actualiza el panel o una persona desde el escritorio de WordPress. Se cortan las que llegan por
+ * xmlrpc, por la API REST (Jetpack, WordPress.com, otros paneles) o desde las tareas programadas. Las de seguridad de
+ * WordPress (núcleo) y las traducciones no se tocan.
+ */
+if (get_option('planb_sin_autoupdates', '1') !== '0') {
     add_filter('auto_update_plugin', '__return_false', 99);
     add_filter('auto_update_theme', '__return_false', 99);
+    add_filter('upgrader_pre_download', 'planb_cortar_actualizacion_de_fuera', 1, 3);
+}
+function planb_cortar_actualizacion_de_fuera($r, $paquete, $up = null)
+{
+    if (!empty($GLOBALS['planb_por_panel'])) return $r;
+    if (!($up instanceof Plugin_Upgrader) && !($up instanceof Theme_Upgrader)) return $r; // núcleo y traducciones, como estaban
+    $de = (defined('XMLRPC_REQUEST') && XMLRPC_REQUEST) ? 'xmlrpc (Jetpack / WordPress.com)'
+        : ((defined('REST_REQUEST') && REST_REQUEST) ? 'la API REST' : (function_exists('wp_doing_cron') && wp_doing_cron() ? 'las tareas programadas' : ''));
+    if ($de === '') return $r; // una persona desde el escritorio de WordPress
+    $que = is_string($paquete) ? basename((string)strtok($paquete, '?')) : '';
+    planb_apuntar('plugin', 'Actualización de fuera cortada (la hace el panel)', substr($de . ($que !== '' ? ': ' . $que : ''), 0, 180));
+    return new WP_Error('planb_solo_panel', 'Las actualizaciones de esta web las hace el Panel Plan B (con copia antes y comprobación después).');
 }
 function planb_autoupdates(WP_REST_Request $req)
 {
@@ -454,7 +473,7 @@ function planb_autoupdates(WP_REST_Request $req)
         update_option('auto_update_themes', array());
         planb_apuntar('ajustes', 'Actualizaciones automáticas de WordPress apagadas', 'las hace el panel');
     } else {
-        delete_option('planb_sin_autoupdates');
+        update_option('planb_sin_autoupdates', '0', true); // 1.7.74: sin la opción, se cortan por defecto
         $c = get_option('planb_autoupdates_copia');
         if (is_array($c)) { update_option('auto_update_plugins', (array)$c['plugins']); update_option('auto_update_themes', (array)$c['temas']); }
         planb_apuntar('ajustes', 'Actualizaciones automáticas de WordPress devueltas', '');
@@ -962,7 +981,8 @@ function planb_autorizado(WP_REST_Request $req)
     $k = 'planb_n_' . substr($firma, 0, 32);
     if (get_transient($k)) return false;
     set_transient($k, 1, 600);
-    planb_wordfence_permitir_panel();
+    planb_wordfence_permitir_panel(); // 1.7.74: y lo que se actualice en esta petición lo manda el panel
+    $GLOBALS['planb_por_panel'] = true;
     return true;
 }
 

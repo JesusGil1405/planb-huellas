@@ -48,6 +48,7 @@ $datos = json_decode($cuerpo, true);
  *   quitar-mantenimiento → borra el .maintenance que dejó una actualización cortada
  *   apagar-plugin       → aparta la carpeta del plugin (se renombra, no se borra) para que WordPress no lo cargue
  *   encender-plugin     → la devuelve a su sitio
+ *   copia-wordpress     → (1.7.73) pone la copia que WordPress guardó del plugin antes de actualizarlo (deshacer-copia-wordpress la quita)
  *   subir-memoria       → (1.7.69) sube la memoria de PHP a 512 MB con un plugin obligatorio (quitar-memoria lo quita)
  * Sin «accion», restaura un punto (como siempre).
  */
@@ -65,7 +66,7 @@ if ($accion !== '') {
             $txt = (string)@stream_get_contents($fh); @fclose($fh);
             if (!preg_match_all('/^.*PHP Fatal error.*$/m', $txt, $mm)) continue;
             $l = end($mm[0]);
-            $cuando = preg_match('/^\[([^\]]+)\]/', $l, $c) ? strtotime(preg_replace('/\s+[A-Za-z\/_]+$/', '', $c[1])) : @filemtime($lf);
+            $cuando = preg_match('/^\[([^\]]+)\]/', $l, $c) ? strtotime(preg_replace('/(\d{2}:\d{2}:\d{2})\.\d+/', '$1', preg_replace('/\s+[A-Za-z\/_]+$/', '', $c[1]))) : @filemtime($lf);
             if ($fatal && $fatal['cuando'] >= $cuando) continue;
             $p = preg_match('#/wp-content/plugins/([A-Za-z0-9._-]+)/#', $l, $x) ? $x[1] : null;
             $t = preg_match('#/wp-content/themes/([A-Za-z0-9._-]+)/#', $l, $x) ? $x[1] : null;
@@ -73,6 +74,8 @@ if ($accion !== '') {
             $msg = preg_replace('#(/[^\s:]*)?/wp-content/#', 'wp-content/', preg_replace('/^\[[^\]]+\]\s*/', '', $l));
             $fatal = array('cuando' => (int)$cuando, 'plugin' => $p, 'tema' => $t, 'mensaje' => substr($msg, 0, 220), 'registro' => basename($lf));
         }
+        $copiasWp = array();
+        foreach ((array)glob($contenido . '/upgrade-temp-backup/plugins/*', GLOB_ONLYDIR) as $d) $copiasWp[] = basename($d);
         $recientes = array(); $apagados = array();
         foreach ((array)glob($plug . '/*', GLOB_ONLYDIR) as $d) {
             $b = basename($d);
@@ -80,7 +83,7 @@ if ($accion !== '') {
             $mt = (int)@filemtime($d);
             if ($mt > time() - 3 * 86400) $recientes[] = array('slug' => $b, 'cuando' => $mt);
         }
-        rescate_salir(200, array('mantenimiento' => is_file($m) ? time() - (int)@filemtime($m) : null, 'fatal' => $fatal, 'recientes' => $recientes, 'apagados' => $apagados, 'ahora' => time(),
+        rescate_salir(200, array('mantenimiento' => is_file($m) ? time() - (int)@filemtime($m) : null, 'fatal' => $fatal, 'recientes' => $recientes, 'apagados' => $apagados, 'copias_wp' => $copiasWp, 'ahora' => time(),
             'memoria' => (string)@ini_get('memory_limit'), 'memoria_subida' => is_file($contenido . '/mu-plugins/planb-memoria.php'))); // 1.7.69
     }
     if (!defined('PLANB_RESTAURAR_LIB')) define('PLANB_RESTAURAR_LIB', 1);
@@ -123,6 +126,30 @@ if ($accion !== '') {
         foreach ((array)glob($plug . '/' . $slug . '.planb-apagado*', GLOB_ONLYDIR) as $d) $de = $d;
         if (!$de || is_dir($plug . '/' . $slug)) rescate_salir(404, array('error' => 'no está apagado'));
         rescate_salir(200, array('encendido' => @rename($de, $plug . '/' . $slug)));
+    }
+    // 1.7.73: una actualización que se cortó deja el plugin a medias (lamigademariana.com, 11/12: WooCommerce con 2 archivos).
+    // WordPress guarda el plugin de antes en upgrade-temp-backup: se pone en su sitio y lo roto se aparta a upgrade/ (no se borra)
+    if ($accion === 'copia-wordpress') {
+        $bk = $contenido . '/upgrade-temp-backup/plugins/' . $slug;
+        if (!is_dir($bk)) rescate_salir(404, array('error' => 'WordPress no guardó copia de este plugin'));
+        $roto = '';
+        if (is_dir($plug . '/' . $slug)) {
+            if (!is_dir($contenido . '/upgrade')) @mkdir($contenido . '/upgrade', 0755);
+            $roto = $contenido . '/upgrade/' . $slug . '.planb-roto-' . time();
+            if (!@rename($plug . '/' . $slug, $roto)) rescate_salir(500, array('error' => 'no se pudo apartar lo roto'));
+        }
+        $ok = @rename($bk, $plug . '/' . $slug);
+        if (!$ok && $roto !== '') @rename($roto, $plug . '/' . $slug);
+        rescate_salir($ok ? 200 : 500, array('puesta' => $ok, 'roto' => $roto !== '' ? basename($roto) : ''));
+    }
+    if ($accion === 'deshacer-copia-wordpress') {
+        $roto = isset($datos['roto']) ? basename((string)$datos['roto']) : '';
+        if (!preg_match('/^' . preg_quote($slug, '/') . '\.planb-roto-\d+$/', $roto) || !is_dir($contenido . '/upgrade/' . $roto)) rescate_salir(404, array('error' => 'no está'));
+        if (is_dir($plug . '/' . $slug) && !is_dir($contenido . '/upgrade-temp-backup/plugins/' . $slug)) {
+            if (!is_dir($contenido . '/upgrade-temp-backup/plugins')) @mkdir($contenido . '/upgrade-temp-backup/plugins', 0755, true);
+            @rename($plug . '/' . $slug, $contenido . '/upgrade-temp-backup/plugins/' . $slug);
+        }
+        rescate_salir(200, array('deshecho' => !is_dir($plug . '/' . $slug) && @rename($contenido . '/upgrade/' . $roto, $plug . '/' . $slug)));
     }
     rescate_salir(400, array('error' => 'accion'));
 }

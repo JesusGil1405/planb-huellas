@@ -33,12 +33,23 @@ if ($secreto === '' || $t === '' || strlen($nonce) < 16 || abs(time() - (int)$t)
 $esperada = hash_hmac('sha256', $t . '|' . $nonce . '|POST|/rescate|' . $cuerpo, $secreto);
 if (!hash_equals($esperada, $firma)) rescate_salir(401, array('error' => 'firma'));
 // Una firma no se puede reutilizar
+// 1.7.75 (revisión Antigravity 14/12): la lista se guarda como JSON tras una cabecera que no enseña nada, bajo bloqueo
+// (dos peticiones a la vez no la estropean) y sin «include» (la caché de PHP no puede devolver una lista vieja)
 $usados = $puntos . '/nonces.php';
-$lista = is_file($usados) ? (array)include $usados : array();
-foreach ($lista as $k => $v) if ($v < time() - 900) unset($lista[$k]);
-if (isset($lista[$nonce])) rescate_salir(401, array('error' => 'repetida'));
+$cab = '<?php exit; ?>' . "\n";
+$cerrojo = @fopen($puntos . '/nonces.lock', 'c');
+if (!$cerrojo || !flock($cerrojo, LOCK_EX)) rescate_salir(503, array('error' => 'ocupado'));
+$txt = is_file($usados) ? (string)@file_get_contents($usados) : '';
+$lista = strpos($txt, $cab) === 0 ? json_decode((string)substr($txt, strlen($cab)), true) : array();
+if (!is_array($lista)) $lista = array();
+foreach ($lista as $k => $v) if ((int)$v < time() - 900) unset($lista[$k]);
+if (isset($lista[$nonce])) { flock($cerrojo, LOCK_UN); fclose($cerrojo); rescate_salir(401, array('error' => 'repetida')); }
 $lista[$nonce] = time();
-@file_put_contents($usados, '<?php return ' . var_export($lista, true) . ';');
+$tmpn = $usados . '.' . getmypid() . '.tmp';
+if (@file_put_contents($tmpn, $cab . json_encode($lista)) === false || !@rename($tmpn, $usados)) {
+    @unlink($tmpn); flock($cerrojo, LOCK_UN); fclose($cerrojo); rescate_salir(503, array('error' => 'no se puede apuntar la firma'));
+}
+flock($cerrojo, LOCK_UN); fclose($cerrojo);
 
 $datos = json_decode($cuerpo, true);
 

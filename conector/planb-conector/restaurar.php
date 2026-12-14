@@ -60,6 +60,8 @@ function planb_rs_preparar($dirPunto)
         if ($nom === '' || $nom[0] === '/' || preg_match('#(^|/)\.\.(/|$)#', $nom) || strpos($nom, '\\') !== false) { $zip->close(); return array('ok' => false, 'error' => 'el zip trae rutas no válidas'); }
         // 1.7.39 (auditoría S46): ningún ejecutable dentro de uploads
         if (function_exists('planb_zip_entrada_permitida') && !planb_zip_entrada_permitida($nom)) { $quitados[] = $nom; continue; }
+        // 1.7.75 (revisión Antigravity 14/12): un enlace simbólico dentro del zip no se saca (podría apuntar fuera de la web)
+        if (function_exists('planb_zip_es_enlace') && planb_zip_es_enlace($zip, $i)) { $quitados[] = $nom; continue; }
         $permitidas[] = $nom;
     }
     @mkdir($tmp, 0755, true);

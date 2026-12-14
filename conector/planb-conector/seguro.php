@@ -102,6 +102,10 @@ function planb_sql_sentencia_permitida($sql, $prefijo, array $otros = array())
 {
     $s = ltrim(preg_replace('#^(\s*(/\*(?!!).*?\*/|--[^\n]*\n))+#s', '', (string)$sql));
     if ($s === '') return true;
+    // 1.7.75 (revisión Antigravity 14/12): nada que lea o escriba archivos del servidor, esté donde esté en la sentencia
+    // (se mira fuera de los textos entre comillas: una entrada del blog que hable de LOAD_FILE no se bloquea)
+    $sinTextos = preg_replace("/'(?:[^'\\\\]++|\\\\.)*+'/s", "''", $s);
+    if (is_string($sinTextos) && preg_match('/\b(LOAD_FILE\s*\(|INTO\s+(OUTFILE|DUMPFILE)\b)/i', $sinTextos)) return false;
     if (preg_match('/^(DROP|CREATE|ALTER)\s+(DATABASE|SCHEMA|USER|EVENT|TRIGGER|PROCEDURE|FUNCTION|SERVER)\b/i', $s)) return false;
     if (preg_match('/^(USE|GRANT|REVOKE|LOAD\s+DATA|LOAD\s+XML|RENAME\s+USER|SHUTDOWN|KILL|FLUSH|INSTALL|UNINSTALL|HANDLER|CALL|DO|PREPARE|EXECUTE)\b/i', $s)) return false;
     if (preg_match('/^SET\b/i', $s)) {
@@ -135,9 +139,19 @@ function planb_zip_entrada_permitida($nombre)
 {
     $n = str_replace('\\', '/', (string)$nombre);
     if ($n === '' || $n[0] === '/' || preg_match('#(^|/)\.\.(/|$)#', $n)) return false;
-    if (stripos($n, 'wp-content/uploads/') === 0 && preg_match('/\.(php\d?|phtml|phar|pht|phps|shtml|cgi|pl|py|htaccess|user\.ini)(\.|$)/i', basename($n))) return false;
-    if (stripos($n, 'wp-content/uploads/') === 0 && in_array(strtolower(basename($n)), array('.htaccess', '.user.ini'), true)) return false;
+    // 1.7.75 (revisión Antigravity 14/12): «./wp-content/uploads/» o «web/wp-content/uploads/» también cuentan como uploads
+    $enUploads = (bool)preg_match('#(^|/)wp-content/uploads/#i', $n);
+    if ($enUploads && preg_match('/\.(php\d?|phtml|phar|pht|phps|shtml|cgi|pl|py|htaccess|user\.ini)(\.|$)/i', basename($n))) return false;
+    if ($enUploads && in_array(strtolower(basename($n)), array('.htaccess', '.user.ini'), true)) return false;
     return true;
+}
+
+/** 1.7.75: ¿esta entrada del zip es un enlace simbólico? (no se saca: podría apuntar fuera de la web) */
+function planb_zip_es_enlace($zip, $i)
+{
+    $so = 0; $attr = 0;
+    if (!method_exists($zip, 'getExternalAttributesIndex') || !$zip->getExternalAttributesIndex($i, $so, $attr)) return false;
+    return $so === 3 /* ZipArchive::OPSYS_UNIX */ && ((($attr >> 16) & 0170000) === 0120000);
 }
 
 /** Ruta del volcado de un punto: el nuevo (bd.sql.php) o el antiguo (bd.sql). */

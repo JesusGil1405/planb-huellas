@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.74
+ * Version: 1.7.75
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.74');
+define('PLANB_CONECTOR_VERSION', '1.7.75');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -253,12 +253,18 @@ function planb_importar_copia(WP_REST_Request $req)
     // 1.7.52 (N7): el volcado tiene que terminar en «-- FIN» ANTES de borrar ninguna tabla (si se cortó, no se toca la web)
     if (!planb_sql_termina_en_fin($sqlf)) { $zip->close(); @unlink($sqlf); @unlink($zipf); planb_imp_estado('error', array('error' => 'la base de datos de la copia está cortada (no termina en -- FIN): no se ha tocado nada')); return new WP_Error('planb', 'Copia con la base de datos cortada: no se ha tocado nada', array('status' => 500)); }
     foreach (planb_tablas_propias($pref) as $t) $wpdb->query("DROP TABLE IF EXISTS `$t`"); // 1.7.39: solo las de esta web
-    $h = fopen($sqlf, 'r'); $buf = ''; $err = 0;
+    $h = fopen($sqlf, 'r'); $buf = ''; $err = 0; $bloq = 0;
+    // 1.7.75 (revisión Antigravity 14/12): en la mudanza también solo se ejecutan sentencias de esta web (como al restaurar)
+    $otrosImp = planb_otros_prefijos((array)$wpdb->get_col('SHOW TABLES'), $pref);
     $wpdb->query('SET foreign_key_checks=0');
     while (($l = fgets($h)) !== false) {
         if ($buf === '' && $viejoPref !== $pref) $l = preg_replace('/^(DROP TABLE IF EXISTS|CREATE TABLE|INSERT INTO) `' . preg_quote($viejoPref, '/') . '/', '$1 `' . $pref, $l);
         $buf .= $l;
-        if (substr(rtrim($l), -1) === ';' && planb_sentencia_completa($buf)) { if ($wpdb->query($buf) === false) $err++; $buf = ''; }
+        if (substr(rtrim($l), -1) === ';' && planb_sentencia_completa($buf)) {
+            if (!planb_sql_sentencia_permitida($buf, $pref, $otrosImp)) $bloq++;
+            elseif ($wpdb->query($buf) === false) $err++;
+            $buf = '';
+        }
     }
     fclose($h); @unlink($sqlf);
     $wpdb->query('SET foreign_key_checks=1');
@@ -291,6 +297,7 @@ function planb_importar_copia(WP_REST_Request $req)
         $nm = $zip->getNameIndex($i);
         if (strpos($nm, 'web/wp-content/') !== 0 || strpos($nm, '..') !== false) continue;
         $rel = substr($nm, 4);
+        if (!planb_zip_entrada_permitida($rel) || planb_zip_es_enlace($zip, $i)) continue; // 1.7.75: ni .php en uploads ni enlaces simbólicos
         if (strpos($rel, 'wp-content/plugins/planb-conector/') === 0 || preg_match('#^wp-content/(planb-|cache/|upgrade/)#', $rel)) continue;
         $dest = $raiz . '/' . $rel;
         if (substr($nm, -1) === '/') { wp_mkdir_p($dest); continue; }

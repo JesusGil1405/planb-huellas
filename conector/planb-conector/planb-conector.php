@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.75
+ * Version: 1.7.76
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.75');
+define('PLANB_CONECTOR_VERSION', '1.7.76');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -1436,6 +1436,12 @@ function planb_crear_punto(WP_REST_Request $req)
         if (!planb_punto_completo($p) && filemtime($p) < time() - 3600) { planb_borrar_arbol($p); continue; } // a medias y viejo: no sirve
         $existentes[] = basename($p);
     }
+    // 1.7.76 (Jesús: «copias solo con lo que la actualización puede afectar»): con «carpetas» (plugins/x, themes/y) el zip
+    // lleva solo esas carpetas además de la base de datos entera. Lo pide el panel cuando la copia completa no cabe en el servidor.
+    $parcial = array();
+    foreach ((array)$req->get_param('carpetas') as $c) if (is_string($c) && preg_match('#^(plugins|themes)/[A-Za-z0-9._-]+$#', $c) && strpos($c, '..') === false && $c !== 'plugins/planb-conector') $parcial[] = $c;
+    $parcial = array_values(array_unique($parcial));
+    if ($req->get_param('carpetas') !== null && !$parcial) return new WP_Error('param', 'Copia parcial sin carpetas válidas', array('status' => 400));
     $plan = planb_puntos_a_borrar($existentes, $conservar, time());
     if ($plan === 'lleno') return new WP_Error('ocupado', 'Hay otro trabajo con su punto de restauración en marcha', array('status' => 409));
     $id = date('Ymd-His') . '-' . planb_aleatorio(32); // 32 caracteres al azar: imposible de adivinar aunque el servidor no respete el .htaccess
@@ -1460,6 +1466,7 @@ function planb_crear_punto(WP_REST_Request $req)
     foreach ($it as $f) {
         $rel = ltrim(str_replace('\\', '/', substr($f->getPathname(), strlen($raiz))), '/');
         if ($rel === '' || planb_excluido($rel . ($f->isDir() ? '/' : ''))) continue;
+        if ($parcial && !planb_en_carpetas($rel, $relCont, $parcial)) continue;
         if ($f->isDir()) { $zip->addEmptyDir($rel); continue; }
         if ($f->isLink() && !@is_file($f->getPathname())) continue; // enlace roto: no hay nada que copiar
         if (!$f->isReadable() || !$zip->addFile($f->getPathname(), $rel)) { $faltan[] = $rel; continue; }
@@ -1479,6 +1486,12 @@ function planb_crear_punto(WP_REST_Request $req)
     if ($enZip !== $n || $bytesEnZip !== $bytesArch) return $mal('Copia incompleta: ' . count($puestos) . ' archivos no han entrado bien en el zip (' . implode(', ', array_slice(array_keys($puestos), 0, 10)) . '). No se toca la web');
     unset($puestos);
     $bytesZip = (int)@filesize($dir . '/archivos.zip');
+    if ($parcial) {
+        // Parcial: basta con que el zip se pueda leer (una carpeta nueva que aún no existe va vacía: al restaurar se quita)
+        $zc = new ZipArchive();
+        if ($zc->open($dir . '/archivos.zip') !== true) return $mal('El zip no se puede leer después de crearlo');
+        $zc->close();
+    } else {
     if ($bytesZip < 1024) return $mal('El zip ha salido vacío');
     $zc = new ZipArchive();
     if ($zc->open($dir . '/archivos.zip') !== true || $zc->numFiles < 10) return $mal('El zip no se puede leer después de crearlo');
@@ -1487,6 +1500,7 @@ function planb_crear_punto(WP_REST_Request $req)
     $tieneTh = $zc->locateName($relCont . '/themes/') !== false || $zc->locateName($relCont . '/themes') !== false;
     $zc->close();
     if (!$tienePl || !$tieneTh) return $mal('La copia no incluye las carpetas de plugins y temas: no se toca la web');
+    }
     // Base de datos (solo las tablas de esta web, sin las de otra web de la misma base). 1.7.39: como .php que no enseña nada
     $sqlf = $dir . '/bd.sql.php';
     $h = planb_sql_abrir_escritura($sqlf);
@@ -1521,11 +1535,13 @@ function planb_crear_punto(WP_REST_Request $req)
     // Huellas para comprobar al restaurar que nadie ha cambiado el punto; «completo» es lo último que se escribe
     $info = array('wp' => $GLOBALS['wp_version'], 'php' => PHP_VERSION, 'tablas' => $tablas, 'filas' => $filasTot, 'fin' => 1, 'archivos' => $n, 'bytes_archivos' => $bytesArch, 'bytes_zip' => $bytesZip, 'bytes_sql' => $bytesSql,
         'huellas' => array('bd' => hash_file('sha256', $sqlf), 'zip' => hash_file('sha256', $dir . '/archivos.zip')), 'completo' => 1);
+    if ($parcial) $info['parcial'] = $parcial;
     if (!planb_archivo_php_escribir($dir . '/info.php', json_encode($info))) return $mal('No se pudo guardar la información del punto');
     // Ahora sí: los viejos que se pueden borrar
     $borrados = array();
     if (is_array($plan)) foreach ($plan as $b) { planb_borrar_arbol($base . '/' . $b); $borrados[] = $b; }
     $r = array('punto' => $id, 'archivos' => $n, 'tablas' => count($tablas), 'mb' => round(planb_tam_dir($dir) / 1048576, 1), 'bytes_zip' => $bytesZip, 'bytes_sql' => $bytesSql, 'borrados' => $borrados);
+    if ($parcial) $r['parcial'] = $parcial;
     // ¿Se puede descargar el zip desde fuera? (nginx no hace caso del .htaccess). Solo se avisa: el nombre es aleatorio.
     // nosemgrep: tls-sin-verificar — la web se pide a sí misma solo para ver el código (200 o no), sin mandar ni leer datos; con un certificado mal puesto también hay que avisar
     $pub = wp_remote_head(content_url('planb-puntos/' . $id . '/archivos.zip'), array('timeout' => 8, 'redirection' => 0, 'sslverify' => false));
@@ -1548,7 +1564,8 @@ function planb_restaurar(WP_REST_Request $req)
     if (!$sinHuella && (!hash_equals((string)$info['huellas']['bd'], (string)hash_file('sha256', $sqlf)) || !hash_equals((string)$info['huellas']['zip'], (string)hash_file('sha256', $dir . '/archivos.zip'))))
         return new WP_Error('punto_cambiado', 'El punto de restauración ha cambiado: no se restaura', array('status' => 409));
     // 1.7.37: primero se extrae el zip aparte (sin .php en uploads). Si falla, no se ha tocado nada.
-    $prep = planb_rs_preparar($dir);
+    $parcial = (is_array($info) && !empty($info['parcial']) && is_array($info['parcial'])) ? $info['parcial'] : array();
+    $prep = planb_rs_preparar($dir, $parcial ? 0 : 10);
     if (empty($prep['ok'])) return new WP_Error('zip', 'No se restaura: ' . $prep['error'], array('status' => 500));
     // 1) Base de datos: solo sentencias de esta web (ni otras bases, ni usuarios, ni tablas de otra web de la misma base)
     // 1.7.52 (N7): un punto que dice tener «-- FIN» y no lo tiene al final está cortado: se rechaza ANTES de borrar ninguna tabla
@@ -1558,7 +1575,8 @@ function planb_restaurar(WP_REST_Request $req)
     $rs = planb_sql_ejecutar($sqlf, function ($q) use ($wpdb) { return $wpdb->query($q) !== false; }, function ($q) use ($pre, $otros) { return planb_sql_sentencia_permitida($q, $pre, $otros); });
     if (is_array($info) && !empty($info['fin']) && empty($rs['fin'])) $rs['incompleta'] = true; // 1.7.47: el volcado tenía que acabar en «-- FIN»
     // 2) Archivos: se cambia cada plugin y tema por el del punto (los actuales van a una papelera, no se borran) y el resto encima
-    $cambio = planb_rs_cambiar($dir, $prep['tmp'], rtrim(ABSPATH, '/'), rtrim(WP_CONTENT_DIR, '/'));
+    $cambio = $parcial ? planb_rs_cambiar_parcial($dir, $prep['tmp'], rtrim(ABSPATH, '/'), rtrim(WP_CONTENT_DIR, '/'), $parcial)
+        : planb_rs_cambiar($dir, $prep['tmp'], rtrim(ABSPATH, '/'), rtrim(WP_CONTENT_DIR, '/'));
     // 1.7.48 (punto 37): al terminar, cada archivo del punto tiene que estar en la web con su tamaño; si no, no es «ok»
     if (!empty($cambio['ok'])) { $ver = planb_rs_verificar($dir, rtrim(ABSPATH, '/'), rtrim(WP_CONTENT_DIR, '/')); if ($ver['faltan']) { $cambio['ok'] = false; $cambio['problemas'][] = 'faltan ' . count($ver['faltan']) . ' archivos después de restaurar: ' . implode(', ', array_slice($ver['faltan'], 0, 10)); } $cambio['comprobados'] = $ver['comprobados']; $cambio['bytes'] = $ver['bytes']; }
     wp_cache_flush();

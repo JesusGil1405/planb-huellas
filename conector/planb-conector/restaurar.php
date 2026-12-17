@@ -44,7 +44,7 @@ function planb_rs_mover($de, $a)
 }
 
 /** Paso 1: extrae el zip del punto en una carpeta temporal. Devuelve array('ok'=>bool, 'tmp'=>…, 'error'=>…). Aún no se toca la web. */
-function planb_rs_preparar($dirPunto)
+function planb_rs_preparar($dirPunto, $minimo = 10)
 {
     if (!class_exists('ZipArchive')) return array('ok' => false, 'error' => 'sin ZipArchive');
     $tmp = $dirPunto . '/extraido';
@@ -52,7 +52,7 @@ function planb_rs_preparar($dirPunto)
     $zip = new ZipArchive();
     if ($zip->open($dirPunto . '/archivos.zip') !== true) return array('ok' => false, 'error' => 'no se pudo abrir el zip del punto');
     $n = $zip->numFiles;
-    if ($n < 10) { $zip->close(); return array('ok' => false, 'error' => 'el zip del punto está vacío (' . $n . ' entradas)'); }
+    if ($n < $minimo) { $zip->close(); return array('ok' => false, 'error' => 'el zip del punto está vacío (' . $n . ' entradas)'); }
     // Nada fuera de la carpeta: ni rutas absolutas ni «..»
     $permitidas = array(); $quitados = array();
     for ($i = 0; $i < $n; $i++) {
@@ -117,6 +117,47 @@ function planb_rs_cambiar($dirPunto, $tmp, $raiz, $contenido)
     planb_rs_borrar($tmp);
     if (!$problemas) planb_rs_borrar($pap);
     return array('ok' => !$problemas, 'problemas' => $problemas, 'plugins' => count($listar($contenido . '/plugins')), 'temas' => count($listar($contenido . '/themes')));
+}
+
+/** 1.7.76: ¿la ruta (relativa a la raíz) está dentro de alguna de las carpetas de la copia parcial (o es una carpeta por encima)? */
+function planb_en_carpetas($rel, $relCont, $carpetas)
+{
+    $rel = rtrim($rel, '/');
+    foreach ($carpetas as $c) {
+        $d = ($relCont !== '' ? $relCont . '/' : '') . $c;
+        if ($rel === $d || strpos($rel, $d . '/') === 0) return true;
+        if (strpos($d . '/', $rel . '/') === 0) return true; // wp-content, wp-content/plugins: carpetas padre (vacías en el zip)
+    }
+    return false;
+}
+
+/**
+ * 1.7.76: restauración de una copia PARCIAL: solo las carpetas que se copiaron (plugins/x, themes/y). Cada una se cambia por
+ * la del punto (la actual va a la papelera); si el punto no la trae (no existía antes), la actual se aparta. Todo o nada.
+ */
+function planb_rs_cambiar_parcial($dirPunto, $tmp, $raiz, $contenido, $carpetas)
+{
+    $relCont = ltrim(substr($contenido, strlen($raiz)), '/');
+    $base = $tmp . '/' . $relCont;
+    $pap = $dirPunto . '/papelera-' . date('His');
+    $problemas = array(); $hechos = array();
+    foreach ($carpetas as $c) {
+        if (!preg_match('#^(plugins|themes)/[A-Za-z0-9._-]+$#', $c) || $c === 'plugins/planb-conector') continue;
+        $actual = $contenido . '/' . $c; $nuevo = $base . '/' . $c; $apartado = $pap . '/' . $c;
+        @mkdir(dirname($apartado), 0755, true);
+        $habia = file_exists($actual);
+        if ($habia && !planb_rs_mover($actual, $apartado)) { $problemas[] = "no se pudo apartar $c"; break; }
+        if (is_dir($nuevo) && !planb_rs_mover($nuevo, $actual)) { $problemas[] = "no se pudo poner $c"; if ($habia) planb_rs_mover($apartado, $actual); break; }
+        $hechos[] = array($c, $habia);
+    }
+    if ($problemas) {
+        foreach (array_reverse($hechos) as $h) { $c = $h[0]; if (file_exists($contenido . '/' . $c)) planb_rs_borrar($contenido . '/' . $c); if ($h[1]) planb_rs_mover($pap . '/' . $c, $contenido . '/' . $c); }
+        planb_rs_borrar($tmp);
+        return array('ok' => false, 'problemas' => array_merge($problemas, array('se ha dejado todo como estaba')));
+    }
+    planb_rs_borrar($tmp);
+    planb_rs_borrar($pap);
+    return array('ok' => true, 'problemas' => array(), 'parcial' => count($hechos));
 }
 
 /**

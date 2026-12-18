@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.79
+ * Version: 1.7.80
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.79');
+define('PLANB_CONECTOR_VERSION', '1.7.80');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -1433,7 +1433,7 @@ function planb_crear_punto(WP_REST_Request $req)
     foreach ((array)$req->get_param('conservar') as $c) if (is_string($c) && preg_match('/^\d{8}-\d{6}-[a-z0-9]{8,64}$/', $c)) $conservar[] = $c;
     $existentes = array();
     foreach ((array)glob($base . '/*', GLOB_ONLYDIR) as $p) if (preg_match('/^\d{8}-\d{6}-/', basename($p))) {
-        if (!planb_punto_completo($p) && filemtime($p) < time() - 3600) { planb_borrar_arbol($p); continue; } // a medias y viejo: no sirve
+        if (!planb_punto_completo($p) && filemtime($p) < time() - 1800) { planb_borrar_arbol($p); continue; } // 1.7.80: a medias y de más de 30 min: no sirve
         $existentes[] = basename($p);
     }
     // 1.7.76 (Jesús: «copias solo con lo que la actualización puede afectar»): con «carpetas» (plugins/x, themes/y) el zip

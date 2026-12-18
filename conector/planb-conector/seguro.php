@@ -65,9 +65,10 @@ function planb_punto_fecha($id)
 }
 
 /**
- * Qué puntos se pueden borrar al crear uno nuevo: los más viejos mientras queden 2 o más, pero nunca los que el panel
- * pide conservar (respaldo de un trabajo en curso) ni los de menos de 6 horas; siempre quedan al menos 2 además del nuevo.
- * Si quedarían más de 4, también los no protegidos de más de 30 minutos; si aun así no cabe, 'lleno'.
+ * Qué puntos se pueden borrar al crear uno nuevo: los más viejos mientras quede 1 o más, pero nunca los que el panel
+ * pide conservar (respaldo de un trabajo en curso) ni los de menos de 1 hora. Queda como mucho 1 copia antigua además de la nueva.
+ * Si quedan más de 2, también los no protegidos de más de 30 minutos; si aun así no cabe, 'lleno'.
+ * 1.7.78 (18/12/2026): antes quedaban 2 antiguas (3 copias por web).
  * $ids: los puntos que hay (sin el nuevo). Devuelve la lista a borrar o la cadena 'lleno'.
  */
 function planb_puntos_a_borrar(array $ids, array $conservar, $ahora)
@@ -75,7 +76,7 @@ function planb_puntos_a_borrar(array $ids, array $conservar, $ahora)
     sort($ids);
     $borrar = array(); $quedan = count($ids);
     foreach ($ids as $id) {
-        if ($quedan <= 2) break;
+        if ($quedan <= 1) break;
         if (in_array($id, $conservar, true)) continue;
         $f = planb_punto_fecha($id);
         if ($f > 0 && $f > (int)$ahora - 3600) continue; // 1.7.77: 1 hora (antes 6: con varias actualizaciones seguidas se juntaban copias hasta llenar el disco)
@@ -83,15 +84,15 @@ function planb_puntos_a_borrar(array $ids, array $conservar, $ahora)
     }
     // Si aun así quedan más de 4, se borran los más viejos que no se piden conservar y tienen más de 30 minutos
     // (el panel hace un trabajo por web a la vez: un punto de hace más de 30 min no es el de un trabajo en marcha)
-    // 1.7.77: como mucho 3 copias (antes 4)
-    if ($quedan > 3) foreach ($ids as $id) {
-        if ($quedan <= 3) break;
+    // 1.7.78: como mucho 1 antigua + la nueva (antes 2 + la nueva)
+    if ($quedan > 1) foreach ($ids as $id) {
+        if ($quedan <= 1) break;
         if (in_array($id, $borrar, true) || in_array($id, $conservar, true)) continue;
         $f = planb_punto_fecha($id);
         if ($f > 0 && $f > (int)$ahora - 1800) continue;
         $borrar[] = $id; $quedan--;
     }
-    if ($quedan > 3) return 'lleno';
+    if ($quedan > 2) return 'lleno';
     return $borrar;
 }
 

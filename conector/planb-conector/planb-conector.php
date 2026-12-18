@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.78
+ * Version: 1.7.79
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.78');
+define('PLANB_CONECTOR_VERSION', '1.7.79');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -2585,6 +2585,9 @@ function planb_tabla_clon_vacia($suf)
 /* ───────────── Clon de prueba (misma suscripción, carpeta y tablas aparte) ───────────── */
 function planb_clonar(WP_REST_Request $req)
 {
+    // 1.7.79 (18/12/2026): apagado. Copiaba las carpetas de vídeos en cada intento y llenaba el disco de videotaichi.
+    // No se copia nada hasta que se reactive a propósito; el resto del código se conserva.
+    return new WP_Error('desactivado', 'La copia de pruebas en clon está desactivada en el conector', array('status' => 410));
     @set_time_limit(1800);
     global $wpdb;
     $carpeta = preg_replace('/[^a-z0-9-]/', '', (string)$req->get_param('carpeta'));

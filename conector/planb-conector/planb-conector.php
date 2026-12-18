@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Plan B Conector
  * Description: Conecta esta web con el Panel Plan B para el mantenimiento automático (estado, puntos de restauración, actualizaciones y clones de prueba).
- * Version: 1.7.76
+ * Version: 1.7.77
  * Author: Plan B Ecommerce
  * Requires PHP: 5.6
  * License: Propietaria
@@ -11,7 +11,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('PLANB_CONECTOR_VERSION', '1.7.76');
+define('PLANB_CONECTOR_VERSION', '1.7.77');
 if (!defined('PLANB_PANEL_URL')) define('PLANB_PANEL_URL', '__PANEL_URL__');
 if (!defined('PLANB_CLAVE_REGISTRO')) define('PLANB_CLAVE_REGISTRO', '__CLAVE_REGISTRO__');
 // 1.7.21 (auditoría): clave de alta de UN SOLO USO, propia de cada descarga. Las actualizaciones no llevan ninguna clave de alta:
@@ -1443,6 +1443,19 @@ function planb_crear_punto(WP_REST_Request $req)
     $parcial = array_values(array_unique($parcial));
     if ($req->get_param('carpetas') !== null && !$parcial) return new WP_Error('param', 'Copia parcial sin carpetas válidas', array('status' => 400));
     $plan = planb_puntos_a_borrar($existentes, $conservar, time());
+    // 1.7.77 (18/12/2026: seis copias seguidas llenaron el disco de un servidor): antes de copiar se mira el espacio libre.
+    // Hace falta lo que ocupó la última copia (o, si no hay, unos 300 MB) más un margen; si no lo hay, no se escribe nada
+    // y se contesta con «espacio» para que el panel pruebe la copia ligera o lo deje para luego. Nunca se llena el disco.
+    $libre = @disk_free_space($base);
+    if ($libre !== false) {
+        $ultima = 0;
+        foreach (array_reverse($existentes) as $e) { if (is_array($plan) && in_array($e, $plan, true)) continue; $ultima = planb_tam_dir($base . '/' . $e); break; }
+        $borrable = 0;
+        if (is_array($plan)) foreach ($plan as $e) $borrable += planb_tam_dir($base . '/' . $e);
+        $necesita = max(300 * 1048576, (int)($ultima * 1.3)) + 500 * 1048576;
+        if ($parcial) $necesita = 500 * 1048576;
+        if ($libre + $borrable < $necesita) return new WP_Error('espacio', 'No hay espacio libre suficiente en el servidor para la copia de seguridad (quedan ' . round($libre / 1048576) . ' MB y hacen falta unos ' . round($necesita / 1048576) . ' MB): no se toca la web', array('status' => 507));
+    }
     if ($plan === 'lleno') return new WP_Error('ocupado', 'Hay otro trabajo con su punto de restauración en marcha', array('status' => 409));
     $id = date('Ymd-His') . '-' . planb_aleatorio(32); // 32 caracteres al azar: imposible de adivinar aunque el servidor no respete el .htaccess
     $dir = $base . '/' . $id;
@@ -2583,6 +2596,17 @@ function planb_clonar(WP_REST_Request $req)
     $raiz = rtrim(ABSPATH, '/');
     $destino = ($dentro ? $raiz : dirname($raiz)) . '/' . $carpeta;
     if (is_dir($destino)) planb_borrar_arbol($destino);
+    // 1.7.77 (18/12/2026): los clones de pruebas que se quedaron sin borrar (un borrado que no llegó a terminar) se quitan
+    // antes de hacer otro: el panel solo hace un trabajo por web a la vez, así que cualquier otro clon es un resto.
+    foreach (array($raiz, dirname($raiz)) as $padre) foreach ((array)glob($padre . '/planb-clon*', GLOB_ONLYDIR) as $viejo)
+        if ($viejo !== $destino && preg_match('/^planb-clon[a-z0-9-]*$/', basename($viejo)) && @filemtime($viejo) < time() - 3600) planb_borrar_arbol($viejo);
+    foreach ((array)$wpdb->get_col('SHOW TABLES') as $t) if (strpos((string)$t, 'pbc') === 0)
+        if (strpos($t, $prefijo) !== 0 && strpos($t, $wpdb->prefix) !== 0 && strpos($wpdb->prefix, 'pbc') !== 0 && preg_match('/^pbc[a-z0-9]+_[a-z0-9_]+$/', $t)) $wpdb->query("DROP TABLE `$t`");
+    // y no se empieza si el disco no da para el clon (lo que ocupa la web sin las fotos, más margen)
+    $libre = @disk_free_space(dirname($destino));
+    $ocupa = 0; foreach (array_reverse(planb_lista_puntos()) as $pp) { $ocupa = (float)$pp['mb'] * 1048576; break; }
+    if ($libre !== false && $libre < max(300 * 1048576, $ocupa * 1.5) + 500 * 1048576)
+        return new WP_Error('espacio', 'No hay espacio libre suficiente en el servidor para la copia de pruebas (quedan ' . round($libre / 1048576) . ' MB): no se toca la web', array('status' => 507));
     wp_mkdir_p($destino);
     @chmod($destino, 0755);
     // Archivos (sin subidas: el clon las enlaza al original para ahorrar espacio)

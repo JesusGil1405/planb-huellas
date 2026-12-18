@@ -78,19 +78,20 @@ function planb_puntos_a_borrar(array $ids, array $conservar, $ahora)
         if ($quedan <= 2) break;
         if (in_array($id, $conservar, true)) continue;
         $f = planb_punto_fecha($id);
-        if ($f > 0 && $f > (int)$ahora - 6 * 3600) continue;
+        if ($f > 0 && $f > (int)$ahora - 3600) continue; // 1.7.77: 1 hora (antes 6: con varias actualizaciones seguidas se juntaban copias hasta llenar el disco)
         $borrar[] = $id; $quedan--;
     }
     // Si aun así quedan más de 4, se borran los más viejos que no se piden conservar y tienen más de 30 minutos
     // (el panel hace un trabajo por web a la vez: un punto de hace más de 30 min no es el de un trabajo en marcha)
-    if ($quedan > 4) foreach ($ids as $id) {
-        if ($quedan <= 4) break;
+    // 1.7.77: como mucho 3 copias (antes 4)
+    if ($quedan > 3) foreach ($ids as $id) {
+        if ($quedan <= 3) break;
         if (in_array($id, $borrar, true) || in_array($id, $conservar, true)) continue;
         $f = planb_punto_fecha($id);
         if ($f > 0 && $f > (int)$ahora - 1800) continue;
         $borrar[] = $id; $quedan--;
     }
-    if ($quedan > 4) return 'lleno';
+    if ($quedan > 3) return 'lleno';
     return $borrar;
 }
 

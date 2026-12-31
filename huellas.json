@@ -666,6 +666,19 @@
                 "seguro.php": "5987ed7dd2a6b55cca5dceaa2042f903e37482c31f13732c46ca217939bdbed9"
             },
             "publicado": "2026-12-18T10:10:41+00:00"
+        },
+        "1.7.81": {
+            "archivos": {
+                "arreglos.php": "299e44231d76368f0550cd455a83c04c6f3ea0826aa61794aca86b7bc98f7b39",
+                "cacert.pem": "d87887200c9a705dccc937b9b83b5e67e47024c4a4b7f9dd15700c72e0f55453",
+                "limpieza.php": "18ddaf8c0a300d7396ee10242234e1bc620e23b88a493bfa15d9b7edd8c67d4e",
+                "piel.php": "de562d3d93f187d5808ac0b0e3d9f5fdf33787bc79d836a97f33cd0621a0433d",
+                "planb-conector.php": "4aa15cc6c0c25c6cf26a5db0beab4639d1dcdcf0e9588b0eb647aad9eb146ce3",
+                "rescate.php": "3bf3fb5675c31826d3751fa95f95e6b33c1280afa7c9c4844024a4ebf7db487e",
+                "restaurar.php": "267b4f974c88db5f98a1297159b83ac08b503e8dd2381e21c8c268174d9db04c",
+                "seguro.php": "5987ed7dd2a6b55cca5dceaa2042f903e37482c31f13732c46ca217939bdbed9"
+            },
+            "publicado": "2026-12-31T07:54:20+00:00"
         }
     },
     "plugins": {
